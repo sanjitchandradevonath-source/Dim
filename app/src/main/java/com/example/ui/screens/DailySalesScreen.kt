@@ -37,6 +37,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -51,8 +52,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.data.local.EggSector
+import com.example.data.local.PaymentMethod
 import com.example.data.local.SaleEntity
 import com.example.data.model.ComputedLedgerState
 import com.example.data.repository.SaleLineInput
@@ -61,11 +64,13 @@ import com.example.ui.components.ConfirmActionDialog
 import com.example.ui.components.DateSelectorField
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.LedgerSummaryRow
+import com.example.ui.components.PaymentMethodChips
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.SectorBadge
 import com.example.ui.components.SectorSegmentedToggle
 import com.example.ui.theme.LocalLedgerColors
 import com.example.util.BanglaFormat
+import kotlin.math.abs
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -74,7 +79,18 @@ fun DailySalesScreen(
     preselectedClientId: String?,
     onPreselectedConsumed: () -> Unit,
     isSaving: Boolean,
-    onSaveSale: (clientId: String, dateKey: String, sector: String, lines: List<SaleLineInput>, note: String, onDone: () -> Unit) -> Unit,
+    onSaveSale: (
+        clientId: String,
+        dateKey: String,
+        sector: String,
+        lines: List<SaleLineInput>,
+        laborBill: Double,
+        paidNow: Double,
+        paymentMethod: String,
+        forwardToCompany: Boolean,
+        note: String,
+        onDone: () -> Unit,
+    ) -> Unit,
     onCancelSale: (SaleEntity) -> Unit,
     onQuickAddClient: (name: String, phone: String, address: String, onDone: (String) -> Unit) -> Unit,
     onError: (String) -> Unit,
@@ -87,6 +103,12 @@ fun DailySalesScreen(
     var clientDropdownExpanded by remember { mutableStateOf(false) }
     var dateKey by remember { mutableStateOf(BanglaFormat.todayKey()) }
     var sector by remember { mutableStateOf(EggSector.REGULAR) }
+    var laborBillText by remember { mutableStateOf("") }
+    var paidNowText by remember { mutableStateOf("") }
+    var paymentMethod by remember { mutableStateOf(PaymentMethod.CASH) }
+    var forwardToCompany by remember(state.raw.autoForwardToCompany) {
+        mutableStateOf(state.raw.autoForwardToCompany)
+    }
     var note by remember { mutableStateOf("") }
     var showAddClientDialog by remember { mutableStateOf(false) }
     var showStockWarningDialog by remember { mutableStateOf(false) }
@@ -119,6 +141,7 @@ fun DailySalesScreen(
     }
 
     val selectedClient = activeClients.find { it.id == selectedClientId }
+    val selectedClientSummary = state.clientSummaryById(selectedClientId)
 
     val draftLines = sectorCategories.map { catState ->
         val qty = BanglaFormat.parseInt(qtyInputs[catState.category.id].orEmpty())
@@ -126,7 +149,13 @@ fun DailySalesScreen(
         Triple(catState, qty, price)
     }
     val validDraftLines = draftLines.filter { it.second > 0 }
-    val grandTotal = validDraftLines.sumOf { it.second * it.third }
+    val eggTotal = validDraftLines.sumOf { it.second * it.third }
+    val laborBill = BanglaFormat.parseNumber(laborBillText).coerceAtLeast(0.0)
+    val grandTotal = eggTotal + laborBill
+    val paidNow = BanglaFormat.parseNumber(paidNowText).coerceAtLeast(0.0)
+    val billDiff = grandTotal - paidNow // > 0 means কম (বাকি), < 0 means বেশি (অগ্রিম)
+    val previousBalance = selectedClientSummary?.totalDue ?: 0.0
+    val projectedBalance = previousBalance + grandTotal - paidNow
     val estimatedProfit = validDraftLines.sumOf { (catState, qty, price) ->
         qty * (price - catState.weightedAvgBuyPrice)
     }
@@ -142,8 +171,20 @@ fun DailySalesScreen(
                 unitSellPrice = price,
             )
         }
-        onSaveSale(selectedClientId, dateKey, sector, lines, note) {
+        onSaveSale(
+            selectedClientId,
+            dateKey,
+            sector,
+            lines,
+            laborBill,
+            paidNow,
+            paymentMethod,
+            forwardToCompany,
+            note,
+        ) {
             sectorCategories.forEach { qtyInputs[it.category.id] = "" }
+            laborBillText = ""
+            paidNowText = ""
             note = ""
         }
     }
@@ -166,7 +207,7 @@ fun DailySalesScreen(
                 ) {
                     SectionHeader(
                         title = "নতুন বিক্রির হিসাব",
-                        subtitle = "দাম পরিবর্তন করলে পুরোনো বিক্রির হিসাব অপরিবর্তিত থাকে",
+                        subtitle = "ডিমের সংখ্যা, লেবার বিল ও জমার হিসাব একসাথে রাখুন",
                     )
 
                     // Client selector + Quick Add
@@ -205,16 +246,21 @@ fun DailySalesScreen(
                                     )
                                 } else {
                                     activeClients.forEach { client ->
-                                        val due = state.clientSummaryById(client.id)?.totalDue ?: 0.0
+                                        val cSum = state.clientSummaryById(client.id)
                                         DropdownMenuItem(
                                             text = {
                                                 Column {
                                                     Text(client.name, fontWeight = FontWeight.SemiBold)
-                                                    if (due > 0.5) {
-                                                        Text(
-                                                            "বকেয়া: ${BanglaFormat.formatTaka(due)}",
+                                                    when {
+                                                        cSum?.hasDue == true -> Text(
+                                                            "বকেয়া: ${BanglaFormat.formatTaka(cSum.dueAmount)}",
                                                             style = MaterialTheme.typography.labelSmall,
                                                             color = ledgerColors.due,
+                                                        )
+                                                        cSum?.hasAdvance == true -> Text(
+                                                            "অগ্রিম জমা: ${BanglaFormat.formatTaka(cSum.advanceAmount)}",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = ledgerColors.profit,
                                                         )
                                                     }
                                                 }
@@ -246,6 +292,40 @@ fun DailySalesScreen(
                         }
                     }
 
+                    // Live Selected Client Balance Status Pill
+                    if (selectedClientSummary != null) {
+                        val (bg, fg, labelText) = when {
+                            selectedClientSummary.hasDue -> Triple(
+                                ledgerColors.dueContainer,
+                                ledgerColors.due,
+                                "আগের বকেয়া (কম দিয়েছে): ${BanglaFormat.formatTaka(selectedClientSummary.dueAmount)}",
+                            )
+                            selectedClientSummary.hasAdvance -> Triple(
+                                ledgerColors.profitContainer,
+                                ledgerColors.profit,
+                                "আগের অগ্রিম জমা (বেশি দিয়েছে): ${BanglaFormat.formatTaka(selectedClientSummary.advanceAmount)}",
+                            )
+                            else -> Triple(
+                                MaterialTheme.colorScheme.surfaceContainerLow,
+                                MaterialTheme.colorScheme.onSurfaceVariant,
+                                "পূর্বের হিসাব: পরিশোধিত (৳০)",
+                            )
+                        }
+                        Surface(
+                            color = bg,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = labelText,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = fg,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            )
+                        }
+                    }
+
                     DateSelectorField(
                         label = "বিক্রির তারিখ",
                         dateKey = dateKey,
@@ -257,75 +337,105 @@ fun DailySalesScreen(
                         onSelect = { sector = it },
                     )
 
-                    // Column headers
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 4.dp, vertical = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text("ডিমের নাম", modifier = Modifier.weight(1.2f), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
-                        Text("পরিমাণ", modifier = Modifier.weight(0.9f), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
-                        Spacer(Modifier.width(6.dp))
-                        Text("দর (৳)", modifier = Modifier.weight(0.85f), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
-                        Text("মোট", modifier = Modifier.weight(0.95f), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
-                    }
+                    // Spacious 2-row egg category cards so large numbers (e.g. 13000) are completely visible
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        sectorCategories.forEach { catState ->
+                            val cat = catState.category
+                            val qtyStr = qtyInputs[cat.id].orEmpty()
+                            val priceStr = priceInputs[cat.id] ?: BanglaFormat.formatDecimalPlain(cat.defaultSellPrice)
+                            val qty = BanglaFormat.parseInt(qtyStr)
+                            val price = BanglaFormat.parseNumber(priceStr)
+                            val lineTotal = qty * price
+                            val isOver = qty > catState.currentStockQty
+                            val isActive = qty > 0
 
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-                    sectorCategories.forEach { catState ->
-                        val cat = catState.category
-                        val qtyStr = qtyInputs[cat.id].orEmpty()
-                        val priceStr = priceInputs[cat.id] ?: BanglaFormat.formatDecimalPlain(cat.defaultSellPrice)
-                        val qty = BanglaFormat.parseInt(qtyStr)
-                        val price = BanglaFormat.parseNumber(priceStr)
-                        val lineTotal = qty * price
-                        val isOver = qty > catState.currentStockQty
-
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            Surface(
+                                color = when {
+                                    isOver -> ledgerColors.dueContainer.copy(alpha = 0.35f)
+                                    isActive -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f)
+                                    else -> MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.65f)
+                                },
+                                shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(
+                                    1.dp,
+                                    when {
+                                        isOver -> ledgerColors.due.copy(alpha = 0.6f)
+                                        isActive -> MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                                        else -> MaterialTheme.colorScheme.outlineVariant
+                                    },
+                                ),
                             ) {
-                                Column(modifier = Modifier.weight(1.2f)) {
-                                    Text(
-                                        text = cat.nameBn,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                    )
-                                    Text(
-                                        text = "স্টক: ${BanglaFormat.formatInteger(catState.currentStockQty)}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (isOver) ledgerColors.due else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        fontWeight = if (isOver) FontWeight.Bold else FontWeight.Normal,
-                                    )
-                                }
-                                OutlinedTextField(
-                                    value = qtyStr,
-                                    onValueChange = { qtyInputs[cat.id] = it.filter { ch -> ch.isDigit() || ch in '০'..'৯' } },
-                                    singleLine = true,
-                                    placeholder = { Text("০") },
-                                    isError = isOver,
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                Column(
                                     modifier = Modifier
-                                        .weight(0.9f)
-                                        .testTag("sale_qty_${cat.id}"),
-                                )
-                                OutlinedTextField(
-                                    value = priceStr,
-                                    onValueChange = { priceInputs[cat.id] = it },
-                                    singleLine = true,
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                                    modifier = Modifier.weight(0.85f),
-                                )
-                                Text(
-                                    text = BanglaFormat.formatTaka(lineTotal),
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (lineTotal > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.weight(0.95f),
-                                )
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    // Top Row: Egg name + Stock + Live Total
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            modifier = Modifier.weight(1f),
+                                        ) {
+                                            Text(
+                                                text = cat.nameBn,
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.Bold,
+                                            )
+                                            Text(
+                                                text = "স্টক: ${BanglaFormat.formatInteger(catState.currentStockQty)}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (isOver) ledgerColors.due else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                fontWeight = if (isOver) FontWeight.Bold else FontWeight.Normal,
+                                            )
+                                        }
+                                        Text(
+                                            text = BanglaFormat.formatTaka(lineTotal),
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (lineTotal > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            textAlign = TextAlign.End,
+                                        )
+                                    }
+
+                                    // Bottom Row: Wide Quantity + Price Inputs (no clipping for 13000+)
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        verticalAlignment = Alignment.Top,
+                                    ) {
+                                        OutlinedTextField(
+                                            value = qtyStr,
+                                            onValueChange = { qtyInputs[cat.id] = it.filter { ch -> ch.isDigit() || ch in '০'..'৯' } },
+                                            singleLine = true,
+                                            label = { Text("পরিমাণ (পিস)") },
+                                            placeholder = { Text("০") },
+                                            supportingText = if (qty >= 1000) {
+                                                { Text("= ${BanglaFormat.formatInteger(qty)} পিস", fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary) }
+                                            } else null,
+                                            isError = isOver,
+                                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                            textStyle = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                                            modifier = Modifier
+                                                .weight(1.3f)
+                                                .testTag("sale_qty_${cat.id}"),
+                                        )
+                                        OutlinedTextField(
+                                            value = priceStr,
+                                            onValueChange = { priceInputs[cat.id] = it },
+                                            singleLine = true,
+                                            label = { Text("দর (৳/পিস)") },
+                                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                            textStyle = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -353,6 +463,71 @@ fun DailySalesScreen(
                         }
                     }
 
+                    // Labor Bill (লেবার বিল)
+                    OutlinedTextField(
+                        value = laborBillText,
+                        onValueChange = { laborBillText = it },
+                        label = { Text("লেবার বিল (৳) — ঐচ্ছিক") },
+                        placeholder = { Text("০") },
+                        supportingText = if (laborBill > 0) {
+                            { Text("ডিমের মূল্যের সাথে লেবার বিল ${BanglaFormat.formatTaka(laborBill)} যুক্ত হবে") }
+                        } else null,
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        textStyle = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("sale_labor_bill_input"),
+                    )
+
+                    // Optional Instant Payment right at Sale Time (tracks advance or due automatically)
+                    OutlinedTextField(
+                        value = paidNowText,
+                        onValueChange = { paidNowText = it },
+                        label = { Text("এখন জমা / পরিশোধ (৳) — অগ্রিম বা বাকি হিসাবসহ") },
+                        placeholder = { Text("০ (ফাঁকা রাখলে পুরোটা বাকি)") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        textStyle = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                        trailingIcon = {
+                            if (grandTotal > 0) {
+                                TextButton(onClick = { paidNowText = BanglaFormat.formatDecimalPlain(grandTotal) }) {
+                                    Text("সম্পূর্ণ")
+                                }
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("sale_paid_now_input"),
+                    )
+
+                    if (paidNow > 0) {
+                        Text("পেমেন্টের মাধ্যম", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                        PaymentMethodChips(selectedMethod = paymentMethod, onSelect = { paymentMethod = it })
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    "সরাসরি কোম্পানির হিসাবে যোগ করুন",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    "ক্লায়েন্টের এই জমা ${state.companySummary.companyName}-এ পরিশোধ হিসেবে যুক্ত হবে",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Switch(
+                                checked = forwardToCompany,
+                                onCheckedChange = { forwardToCompany = it },
+                            )
+                        }
+                    }
+
                     OutlinedTextField(
                         value = note,
                         onValueChange = { note = it },
@@ -361,25 +536,70 @@ fun DailySalesScreen(
                         modifier = Modifier.fillMaxWidth(),
                     )
 
-                    // Grand Total Preview
+                    // Grand Total & Automatic Client Balance Preview
                     Surface(
-                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f),
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
                         shape = RoundedCornerShape(14.dp),
                     ) {
                         Column(modifier = Modifier.padding(14.dp)) {
                             LedgerSummaryRow("মোট ডিমের পরিমাণ", "${BanglaFormat.formatInteger(totalPieces)} পিস")
+                            LedgerSummaryRow("ডিমের মোট মূল্য", BanglaFormat.formatTaka(eggTotal))
+                            if (laborBill > 0) {
+                                LedgerSummaryRow("লেবার বিল", BanglaFormat.formatTaka(laborBill), ledgerColors.warning)
+                            }
                             LedgerSummaryRow(
-                                "আনুমানিক লাভ (WAC অনুযায়ী)",
+                                "আনুমানিক লাভ (ডিমের WAC)",
                                 BanglaFormat.formatTaka(estimatedProfit),
                                 valueColor = if (estimatedProfit >= 0) ledgerColors.profit else ledgerColors.due,
                             )
                             HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp), color = MaterialTheme.colorScheme.primary.copy(alpha = 0.25f))
                             LedgerSummaryRow(
-                                "মোট বিক্রি",
+                                "সর্বমোট বিল",
                                 BanglaFormat.formatTaka(grandTotal),
                                 valueColor = MaterialTheme.colorScheme.primary,
                                 bold = true,
                             )
+                            if (paidNow > 0) {
+                                LedgerSummaryRow("এখন জমা দিলো", BanglaFormat.formatTaka(paidNow), ledgerColors.profit)
+                                when {
+                                    billDiff > 0.5 -> LedgerSummaryRow(
+                                        "এই বিলে কম দিলো (বাকি)",
+                                        BanglaFormat.formatTaka(billDiff),
+                                        ledgerColors.due,
+                                        bold = true,
+                                    )
+                                    billDiff < -0.5 -> LedgerSummaryRow(
+                                        "এই বিলে বেশি দিলো (অগ্রিম)",
+                                        BanglaFormat.formatTaka(abs(billDiff)),
+                                        ledgerColors.profit,
+                                        bold = true,
+                                    )
+                                    else -> LedgerSummaryRow("এই বিল", "সম্পূর্ণ পরিশোধিত", ledgerColors.profit, bold = true)
+                                }
+                            }
+                            if (selectedClientSummary != null) {
+                                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp), color = MaterialTheme.colorScheme.primary.copy(alpha = 0.2f))
+                                when {
+                                    previousBalance > 0.5 -> LedgerSummaryRow("আগের বকেয়া", BanglaFormat.formatTaka(previousBalance))
+                                    previousBalance < -0.5 -> LedgerSummaryRow("আগের অগ্রিম জমা", BanglaFormat.formatTaka(abs(previousBalance)), ledgerColors.profit)
+                                    else -> LedgerSummaryRow("আগের হিসাব", "৳০")
+                                }
+                                when {
+                                    projectedBalance > 0.5 -> LedgerSummaryRow(
+                                        "নতুন মোট বকেয়া",
+                                        BanglaFormat.formatTaka(projectedBalance),
+                                        ledgerColors.due,
+                                        bold = true,
+                                    )
+                                    projectedBalance < -0.5 -> LedgerSummaryRow(
+                                        "নতুন মোট অগ্রিম জমা",
+                                        BanglaFormat.formatTaka(abs(projectedBalance)),
+                                        ledgerColors.profit,
+                                        bold = true,
+                                    )
+                                    else -> LedgerSummaryRow("নতুন মোট হিসাব", "পরিশোধিত (৳০)", ledgerColors.profit, bold = true)
+                                }
+                            }
                         }
                     }
 
@@ -477,6 +697,14 @@ fun DailySalesScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                        if (s.laborBill > 0.0) {
+                            Text(
+                                text = "লেবার বিল: ${BanglaFormat.formatTaka(s.laborBill)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ledgerColors.warning,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),

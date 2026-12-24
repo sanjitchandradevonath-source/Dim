@@ -122,4 +122,76 @@ class BusinessCalculatorTest {
         assertEquals(3000.0, state.companySummary.totalDueAmount, 0.001)
         assertEquals(2000.0, state.clientSummaryById("c1")!!.totalDue, 0.001)
     }
+
+    @Test
+    fun laborBillAndClientAdvanceBalance_areTrackedAccurately() {
+        val raw = RawLedgerData(
+            categories = DefaultCategories.all,
+            clients = listOf(
+                ClientEntity("c1", "করিম"),
+                ClientEntity("c2", "সেলিম"),
+            ),
+            companyPurchases = listOf(
+                // 1000 eggs @ 8 = 8000 + labor 250 = 8250 payable
+                CompanyPurchaseEntity(
+                    id = "p1", txCode = "CP-1", companyName = "কোম্পানি",
+                    dateMillis = 1L, dateKey = "2026-12-01", categoryId = "reg_good",
+                    categoryNameSnapshot = "গুড", sector = EggSector.REGULAR,
+                    quantity = 1000, unitBuyPrice = 8.0, totalAmount = 8250.0,
+                    paidAmount = 0.0, laborBill = 250.0, createdAt = 1L,
+                ),
+            ),
+            sales = listOf(
+                // Karim buys 500 @ 10 = 5000 + labor 200 = 5200 bill, pays 6000 -> advance 800!
+                SaleEntity(
+                    id = "s1", txCode = "SL-1", clientId = "c1", dateMillis = 2L,
+                    dateKey = "2026-12-02", sector = EggSector.REGULAR,
+                    totalAmount = 5200.0, totalCostAmount = 4000.0, laborBill = 200.0, createdAt = 2L,
+                ),
+                // Selim buys 200 @ 10 = 2000 + labor 100 = 2100 bill, pays 1500 -> due 600!
+                SaleEntity(
+                    id = "s2", txCode = "SL-2", clientId = "c2", dateMillis = 2L,
+                    dateKey = "2026-12-02", sector = EggSector.REGULAR,
+                    totalAmount = 2100.0, totalCostAmount = 1600.0, laborBill = 100.0, createdAt = 3L,
+                ),
+            ),
+            saleItems = listOf(
+                SaleItemEntity(1L, "s1", "reg_good", "গুড", 500, 10.0, 8.0, 5000.0, 4000.0),
+                SaleItemEntity(2L, "s2", "reg_good", "গুড", 200, 10.0, 8.0, 2000.0, 1600.0),
+            ),
+            clientPayments = listOf(
+                ClientPaymentEntity("pm1", "PM-1", "c1", 2L, "2026-12-02", 6000.0, PaymentMethod.CASH, createdAt = 4L),
+                ClientPaymentEntity("pm2", "PM-2", "c2", 2L, "2026-12-02", 1500.0, PaymentMethod.CASH, createdAt = 5L),
+            ),
+        )
+
+        val state = BusinessCalculator.compute(raw, todayKey = "2026-12-02")
+        val karim = state.clientSummaryById("c1")!!
+        val selim = state.clientSummaryById("c2")!!
+
+        // Karim paid 6000 on 5200 bill -> 800 advance
+        assertEquals(true, karim.hasAdvance)
+        assertEquals(false, karim.hasDue)
+        assertEquals(800.0, karim.advanceAmount, 0.001)
+        assertEquals(200.0, karim.totalLaborBill, 0.001)
+
+        // Selim paid 1500 on 2100 bill -> 600 due
+        assertEquals(true, selim.hasDue)
+        assertEquals(false, selim.hasAdvance)
+        assertEquals(600.0, selim.dueAmount, 0.001)
+        assertEquals(100.0, selim.totalLaborBill, 0.001)
+
+        // Company payable includes laborBill
+        assertEquals(8250.0, state.companySummary.totalDueAmount, 0.001)
+        assertEquals(250.0, state.companySummary.totalLaborBill, 0.001)
+
+        // Dashboard tracks both total dues and total advances separately
+        assertEquals(600.0, state.dashboard.totalClientDue, 0.001)
+        assertEquals(800.0, state.dashboard.totalClientAdvance, 0.001)
+        assertEquals(550.0, state.dashboard.totalLaborBillAllTime, 0.001)
+
+        // Pass-through labor bill must NOT inflate egg profit: (5000-4000) + (2000-1600) = 1400
+        assertEquals(1000.0, state.salesWithItems.first { it.sale.id == "s1" }.calculatedProfit, 0.001)
+        assertEquals(1400.0, state.dashboard.todayProfit, 0.001)
+    }
 }

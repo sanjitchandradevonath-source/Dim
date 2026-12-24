@@ -201,12 +201,32 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
         dateKey: String,
         sector: String,
         lines: List<SaleLineInput>,
+        laborBill: Double = 0.0,
+        paidNow: Double = 0.0,
+        paymentMethod: String = "CASH",
+        forwardToCompany: Boolean = false,
         note: String,
         onDone: () -> Unit = {},
     ) {
         val idempotencyId = "SL-${UUID.randomUUID()}"
-        runAction("বিক্রির হিসাব সফলভাবে সংরক্ষিত হয়েছে", onDone) {
-            repository.addSale(clientId, dateKey, sector, lines, note, idempotencyId)
+        val msg = if (paidNow > 0.0) {
+            "বিক্রি, লেবার বিল ও জমার হিসাব আপডেট হয়েছে"
+        } else {
+            "বিক্রির হিসাব সফলভাবে সংরক্ষিত হয়েছে"
+        }
+        runAction(msg, onDone) {
+            repository.addSale(
+                clientId = clientId,
+                dateKey = dateKey,
+                sector = sector,
+                lines = lines,
+                laborBill = laborBill,
+                paidNow = paidNow,
+                paymentMethod = paymentMethod,
+                forwardToCompany = forwardToCompany,
+                note = note,
+                idempotencyId = idempotencyId,
+            )
         }
     }
 
@@ -263,12 +283,13 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
         companyName: String,
         dateKey: String,
         lines: List<PurchaseLineInput>,
+        laborBill: Double = 0.0,
         paidNow: Double,
         method: String,
         note: String,
         onDone: () -> Unit = {},
     ) = runAction("সব ডিমের ক্রয় হিসাব ও কোম্পানির পাওনা আপডেট হয়েছে", onDone) {
-        repository.addBulkCompanyPurchases(companyName, dateKey, lines, paidNow, method, note)
+        repository.addBulkCompanyPurchases(companyName, dateKey, lines, laborBill, paidNow, method, note)
     }
 
     fun updateCompanyPurchase(
@@ -276,11 +297,20 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
         newDateKey: String,
         newQuantity: Int,
         newUnitBuyPrice: Double,
+        newLaborBill: Double = purchase.laborBill,
         newPaidAmount: Double,
         newNote: String,
         onDone: () -> Unit = {},
-    ) = runAction("ক্রয়মূল্য ও কোম্পানির পাওনা পুনঃগণনা হয়েছে", onDone) {
-        repository.updateCompanyPurchase(purchase, newDateKey, newQuantity, newUnitBuyPrice, newPaidAmount, newNote)
+    ) = runAction("ক্রয়মূল্য, লেবার বিল ও কোম্পানির পাওনা পুনঃগণনা হয়েছে", onDone) {
+        repository.updateCompanyPurchase(
+            purchase = purchase,
+            newDateKey = newDateKey,
+            newQuantity = newQuantity,
+            newUnitBuyPrice = newUnitBuyPrice,
+            newLaborBill = newLaborBill,
+            newPaidAmount = newPaidAmount,
+            newNote = newNote,
+        )
     }
 
     fun cancelCompanyPurchase(purchase: CompanyPurchaseEntity) =

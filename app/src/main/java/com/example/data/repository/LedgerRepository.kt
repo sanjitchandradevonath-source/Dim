@@ -198,30 +198,39 @@ class LedgerRepository(
         dateKey: String,
         sector: String,
         lines: List<SaleLineInput>,
+        laborBill: Double = 0.0,
+        paidNow: Double = 0.0,
+        paymentMethod: String = "CASH",
+        forwardToCompany: Boolean = false,
         note: String,
         idempotencyId: String,
     ): SaleEntity {
         val validLines = lines.filter { it.quantity > 0 }
         require(validLines.isNotEmpty()) { "অন্তত একটি ডিমের পরিমাণ লিখুন।" }
+        require(laborBill >= 0.0) { "লেবার বিল ঋণাত্মক হতে পারবে না।" }
+        require(paidNow >= 0.0) { "জমার পরিমাণ ঋণাত্মক হতে পারবে না।" }
         val client = dao.getClientById(clientId) ?: error("ক্লায়েন্ট পাওয়া যায়নি।")
 
         val raw = getRawSnapshotOnce()
         val computed = BusinessCalculator.compute(raw)
-        val totalAmount = validLines.sumOf { it.quantity * it.unitSellPrice }
+        val eggTotal = validLines.sumOf { it.quantity * it.unitSellPrice }
+        val totalAmount = eggTotal + laborBill
         val totalCost = validLines.sumOf { line ->
             val avgCost = computed.categoryStateById(line.categoryId)?.weightedAvgBuyPrice ?: 0.0
             line.quantity * avgCost
         }
         val now = System.currentTimeMillis()
+        val dateMillis = BanglaFormat.millisFromDateKey(dateKey)
         val sale = SaleEntity(
             id = idempotencyId,
             txCode = BanglaFormat.generateTxCode("SL", dateKey),
             clientId = clientId,
-            dateMillis = BanglaFormat.millisFromDateKey(dateKey),
+            dateMillis = dateMillis,
             dateKey = dateKey,
             sector = sector,
             totalAmount = totalAmount,
             totalCostAmount = totalCost,
+            laborBill = laborBill,
             note = note.trim(),
             isCancelled = false,
             createdAt = now,
@@ -244,11 +253,46 @@ class LedgerRepository(
         db.withTransaction {
             dao.insertSale(sale)
             dao.insertSaleItems(saleItems)
+            if (paidNow > 0.0) {
+                val payment = ClientPaymentEntity(
+                    id = "PM-${UUID.randomUUID()}",
+                    txCode = BanglaFormat.generateTxCode("PM", dateKey),
+                    clientId = clientId,
+                    dateMillis = dateMillis,
+                    dateKey = dateKey,
+                    amount = paidNow,
+                    method = paymentMethod,
+                    note = "বিক্রির সাথে জমা (${sale.txCode})" + if (note.isNotBlank()) " — ${note.trim()}" else "",
+                    isCancelled = false,
+                    autoForwardedToCompany = forwardToCompany,
+                    createdAt = now + 1,
+                )
+                dao.insertClientPayment(payment)
+                if (forwardToCompany) {
+                    dao.insertCompanyPayment(
+                        CompanyPaymentEntity(
+                            id = "KP-${UUID.randomUUID()}",
+                            txCode = BanglaFormat.generateTxCode("KP", dateKey),
+                            linkedPurchaseId = null,
+                            linkedClientPaymentId = payment.id,
+                            dateMillis = dateMillis,
+                            dateKey = dateKey,
+                            amount = paidNow,
+                            method = paymentMethod,
+                            note = "${client.name} থেকে বিক্রির সাথে সরাসরি কোম্পানিতে জমা (${payment.txCode})",
+                            isCancelled = false,
+                            createdAt = now + 1,
+                        )
+                    )
+                }
+            }
+            val laborPart = if (laborBill > 0.0) ", লেবার বিল ${BanglaFormat.formatTaka(laborBill)}" else ""
+            val payPart = if (paidNow > 0.0) ", জমা ${BanglaFormat.formatTaka(paidNow)}" else ""
             logAudit(
                 "SALE_ADD",
                 "SALE",
                 sale.id,
-                "বিক্রি এন্ট্রি (${sale.txCode}): ${client.name}, মোট ${BanglaFormat.formatTaka(totalAmount)}",
+                "বিক্রি এন্ট্রি (${sale.txCode}): ${client.name}, মোট ${BanglaFormat.formatTaka(totalAmount)}$laborPart$payPart",
             )
         }
         return sale
@@ -419,6 +463,7 @@ class LedgerRepository(
         companyName: String,
         dateKey: String,
         lines: List<PurchaseLineInput>,
+        laborBill: Double = 0.0,
         paidNow: Double,
         paymentMethod: String,
         note: String,
@@ -428,7 +473,9 @@ class LedgerRepository(
         validLines.forEach {
             require(it.unitBuyPrice > 0.0) { "${it.category.nameBn} ডিমের ক্রয়মূল্য শূন্যের বেশি হতে হবে।" }
         }
-        val grandTotal = validLines.sumOf { it.quantity * it.unitBuyPrice }
+        require(laborBill >= 0.0) { "লেবার বিল ঋণাত্মক হতে পারবে না।" }
+        val eggTotal = validLines.sumOf { it.quantity * it.unitBuyPrice }
+        val grandTotal = eggTotal + laborBill
         require(paidNow >= 0.0) { "পরিশোধের পরিমাণ ঋণাত্মক হতে পারবে না।" }
         var remainingToAllocate = paidNow.coerceAtMost(grandTotal)
         val cleanCompany = companyName.trim().ifBlank { "মূল সরবরাহকারী কোম্পানি" }
@@ -438,7 +485,8 @@ class LedgerRepository(
         db.withTransaction {
             dao.upsertSetting(AppSettingEntity(SettingKeys.COMPANY_NAME, cleanCompany))
             validLines.forEachIndexed { idx, line ->
-                val lineTotal = line.quantity * line.unitBuyPrice
+                val lineLabor = if (idx == 0) laborBill else 0.0
+                val lineTotal = line.quantity * line.unitBuyPrice + lineLabor
                 val allocatedPaid = remainingToAllocate.coerceAtMost(lineTotal)
                 remainingToAllocate = (remainingToAllocate - allocatedPaid).coerceAtLeast(0.0)
 
@@ -455,6 +503,7 @@ class LedgerRepository(
                     unitBuyPrice = line.unitBuyPrice,
                     totalAmount = lineTotal,
                     paidAmount = allocatedPaid,
+                    laborBill = lineLabor,
                     note = note.trim(),
                     isCancelled = false,
                     createdAt = now + idx,
@@ -485,11 +534,12 @@ class LedgerRepository(
                 }
             }
             val totalEggs = validLines.sumOf { it.quantity }
+            val laborPart = if (laborBill > 0.0) ", লেবার বিল ${BanglaFormat.formatTaka(laborBill)}" else ""
             logAudit(
                 "PURCHASE_BULK_ADD",
                 "COMPANY_PURCHASE",
                 dateKey,
-                "কোম্পানি ক্রয় (${BanglaFormat.formatInteger(validLines.size)} ক্যাটাগরি, ${BanglaFormat.formatInteger(totalEggs)} পিস): মোট ${BanglaFormat.formatTaka(grandTotal)}, পরিশোধ ${BanglaFormat.formatTaka(paidNow.coerceAtMost(grandTotal))}",
+                "কোম্পানি ক্রয় (${BanglaFormat.formatInteger(validLines.size)} ক্যাটাগরি, ${BanglaFormat.formatInteger(totalEggs)} পিস): মোট ${BanglaFormat.formatTaka(grandTotal)}$laborPart, পরিশোধ ${BanglaFormat.formatTaka(paidNow.coerceAtMost(grandTotal))}",
             )
         }
     }
@@ -499,12 +549,14 @@ class LedgerRepository(
         newDateKey: String,
         newQuantity: Int,
         newUnitBuyPrice: Double,
+        newLaborBill: Double = purchase.laborBill,
         newPaidAmount: Double,
         newNote: String,
     ) {
         require(newQuantity > 0) { "ডিমের পরিমাণ শূন্যের বেশি হতে হবে।" }
         require(newUnitBuyPrice > 0.0) { "ক্রয়মূল্য শূন্যের বেশি হতে হবে।" }
-        val newTotal = newQuantity * newUnitBuyPrice
+        require(newLaborBill >= 0.0) { "লেবার বিল ঋণাত্মক হতে পারবে না।" }
+        val newTotal = newQuantity * newUnitBuyPrice + newLaborBill
         require(newPaidAmount >= 0.0) { "পরিশোধের পরিমাণ ঋণাত্মক হতে পারবে না।" }
         val safePaid = newPaidAmount.coerceAtMost(newTotal)
         val dateMillis = BanglaFormat.millisFromDateKey(newDateKey)
@@ -517,6 +569,7 @@ class LedgerRepository(
                 unitBuyPrice = newUnitBuyPrice,
                 totalAmount = newTotal,
                 paidAmount = safePaid,
+                laborBill = newLaborBill,
                 note = newNote.trim(),
             )
             dao.updateCompanyPurchase(updated)

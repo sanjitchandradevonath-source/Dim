@@ -433,7 +433,11 @@ fun DashboardScreen(
                         icon = Icons.Rounded.Groups,
                         accentColor = if (d.totalClientDue > 0) ledgerColors.due else MaterialTheme.colorScheme.primary,
                         containerColor = if (d.totalClientDue > 0) ledgerColors.dueContainer else MaterialTheme.colorScheme.primaryContainer,
-                        subLabel = "${BanglaFormat.formatInteger(state.clientSummaries.count { it.totalDue > 0.5 })} জন ক্লায়েন্ট",
+                        subLabel = if (d.totalClientAdvance > 0.5) {
+                            "${BanglaFormat.formatInteger(state.clientSummaries.count { it.hasDue })} বাকি • অগ্রিম ${BanglaFormat.formatTaka(d.totalClientAdvance)}"
+                        } else {
+                            "${BanglaFormat.formatInteger(state.clientSummaries.count { it.hasDue })} জন ক্লায়েন্ট"
+                        },
                         modifier = Modifier.weight(1f),
                         onClick = { onNavigate(AppScreen.CLIENTS) },
                     )

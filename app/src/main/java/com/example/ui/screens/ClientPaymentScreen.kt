@@ -140,7 +140,6 @@ fun ClientPaymentScreen(
                             onDismissRequest = { dropdownExpanded = false },
                         ) {
                             activeClients.forEach { c ->
-                                val due = state.clientSummaryById(c.id)?.totalDue ?: 0.0
                                 DropdownMenuItem(
                                     text = {
                                         Row(
@@ -149,10 +148,16 @@ fun ClientPaymentScreen(
                                         ) {
                                             Text(c.name, fontWeight = FontWeight.SemiBold)
                                             Spacer(Modifier.width(12.dp))
+                                            val cSum = state.clientSummaryById(c.id)
+                                            val (labelText, labelColor) = when {
+                                                cSum?.hasDue == true -> "বাকি ${BanglaFormat.formatTaka(cSum.dueAmount)}" to ledgerColors.due
+                                                cSum?.hasAdvance == true -> "অগ্রিম ${BanglaFormat.formatTaka(cSum.advanceAmount)}" to ledgerColors.profit
+                                                else -> "পরিশোধিত" to ledgerColors.profit
+                                            }
                                             Text(
-                                                "বাকি ${BanglaFormat.formatTaka(due)}",
+                                                labelText,
                                                 style = MaterialTheme.typography.labelSmall,
-                                                color = if (due > 0.5) ledgerColors.due else ledgerColors.profit,
+                                                color = labelColor,
                                             )
                                         }
                                     },
@@ -173,19 +178,47 @@ fun ClientPaymentScreen(
                             Column(modifier = Modifier.padding(12.dp)) {
                                 LedgerSummaryRow("সাধারণ ডিম বিক্রি", BanglaFormat.formatTaka(selectedSummary.regularSalesTotal))
                                 LedgerSummaryRow("হ্যাচিং ডিম বিক্রি", BanglaFormat.formatTaka(selectedSummary.hatchingSalesTotal))
-                                LedgerSummaryRow(
-                                    "বর্তমান মোট বকেয়া",
-                                    BanglaFormat.formatTaka(currentDue),
-                                    valueColor = if (currentDue > 0.5) ledgerColors.due else ledgerColors.profit,
-                                    bold = true,
-                                )
-                                if (amountValue > 0) {
-                                    LedgerSummaryRow(
-                                        "জমার পর নতুন বকেয়া",
-                                        BanglaFormat.formatTaka(afterDue),
-                                        valueColor = if (afterDue > 0.5) ledgerColors.warning else ledgerColors.profit,
+                                when {
+                                    selectedSummary.hasDue -> LedgerSummaryRow(
+                                        "বর্তমান বকেয়া (কম দিয়েছে)",
+                                        BanglaFormat.formatTaka(selectedSummary.dueAmount),
+                                        valueColor = ledgerColors.due,
                                         bold = true,
                                     )
+                                    selectedSummary.hasAdvance -> LedgerSummaryRow(
+                                        "বর্তমান অগ্রিম জমা (বেশি দিয়েছে)",
+                                        BanglaFormat.formatTaka(selectedSummary.advanceAmount),
+                                        valueColor = ledgerColors.profit,
+                                        bold = true,
+                                    )
+                                    else -> LedgerSummaryRow(
+                                        "বর্তমান হিসাব",
+                                        "পরিশোধিত (৳০)",
+                                        valueColor = ledgerColors.profit,
+                                        bold = true,
+                                    )
+                                }
+                                if (amountValue > 0) {
+                                    when {
+                                        afterDue > 0.5 -> LedgerSummaryRow(
+                                            "জমার পর নতুন বকেয়া",
+                                            BanglaFormat.formatTaka(afterDue),
+                                            valueColor = ledgerColors.warning,
+                                            bold = true,
+                                        )
+                                        afterDue < -0.5 -> LedgerSummaryRow(
+                                            "জমার পর নতুন অগ্রিম জমা",
+                                            BanglaFormat.formatTaka(-afterDue),
+                                            valueColor = ledgerColors.profit,
+                                            bold = true,
+                                        )
+                                        else -> LedgerSummaryRow(
+                                            "জমার পর হিসাব",
+                                            "সম্পূর্ণ পরিশোধিত (৳০)",
+                                            valueColor = ledgerColors.profit,
+                                            bold = true,
+                                        )
+                                    }
                                 }
                             }
                         }

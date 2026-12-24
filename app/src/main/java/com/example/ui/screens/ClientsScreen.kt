@@ -125,7 +125,11 @@ fun ClientsScreen(
                         fontWeight = FontWeight.Bold,
                     )
                     Text(
-                        text = "মোট বকেয়া: ${BanglaFormat.formatTaka(state.dashboard.totalClientDue)}",
+                        text = if (state.dashboard.totalClientAdvance > 0.5) {
+                            "মোট বকেয়া: ${BanglaFormat.formatTaka(state.dashboard.totalClientDue)} • অগ্রিম: ${BanglaFormat.formatTaka(state.dashboard.totalClientAdvance)}"
+                        } else {
+                            "মোট বকেয়া: ${BanglaFormat.formatTaka(state.dashboard.totalClientDue)}"
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = ledgerColors.due,
                         fontWeight = FontWeight.SemiBold,
@@ -205,14 +209,31 @@ fun ClientsScreen(
                                     )
                                 }
                             }
+                            val (badgeBg, badgeFg, badgeText) = when {
+                                summary.hasDue -> Triple(
+                                    ledgerColors.dueContainer,
+                                    ledgerColors.due,
+                                    "বাকি ${BanglaFormat.formatTaka(summary.dueAmount)}",
+                                )
+                                summary.hasAdvance -> Triple(
+                                    ledgerColors.profitContainer,
+                                    ledgerColors.profit,
+                                    "অগ্রিম ${BanglaFormat.formatTaka(summary.advanceAmount)}",
+                                )
+                                else -> Triple(
+                                    ledgerColors.profitContainer,
+                                    ledgerColors.profit,
+                                    "পরিশোধিত",
+                                )
+                            }
                             Surface(
-                                color = if (summary.totalDue > 0.5) ledgerColors.dueContainer else ledgerColors.profitContainer,
+                                color = badgeBg,
                                 shape = RoundedCornerShape(10.dp),
                             ) {
                                 Text(
-                                    text = if (summary.totalDue > 0.5) "বাকি ${BanglaFormat.formatTaka(summary.totalDue)}" else "পরিশোধিত",
+                                    text = badgeText,
                                     style = MaterialTheme.typography.labelMedium,
-                                    color = if (summary.totalDue > 0.5) ledgerColors.due else ledgerColors.profit,
+                                    color = badgeFg,
                                     fontWeight = FontWeight.Bold,
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                                 )
@@ -348,15 +369,32 @@ private fun ClientDetailScreen(
                     }
                     LedgerSummaryRow("সাধারণ ডিম বিক্রি", BanglaFormat.formatTaka(summary.regularSalesTotal), ledgerColors.regularSector)
                     LedgerSummaryRow("হ্যাচিং ডিম বিক্রি", BanglaFormat.formatTaka(summary.hatchingSalesTotal), ledgerColors.hatchingSector)
+                    if (summary.totalLaborBill > 0.0) {
+                        LedgerSummaryRow("মোট লেবার বিল (অন্তর্ভুক্ত)", BanglaFormat.formatTaka(summary.totalLaborBill), ledgerColors.warning)
+                    }
                     LedgerSummaryRow("মোট বিক্রি", BanglaFormat.formatTaka(summary.totalSales), bold = true)
                     LedgerSummaryRow("মোট টাকা জমা", BanglaFormat.formatTaka(summary.totalPaid), ledgerColors.profit)
                     HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp), color = MaterialTheme.colorScheme.outlineVariant)
-                    LedgerSummaryRow(
-                        "সর্বমোট বকেয়া",
-                        BanglaFormat.formatTaka(summary.totalDue),
-                        valueColor = if (summary.totalDue > 0.5) ledgerColors.due else ledgerColors.profit,
-                        bold = true,
-                    )
+                    when {
+                        summary.hasDue -> LedgerSummaryRow(
+                            "সর্বমোট বকেয়া (কম দিয়েছে)",
+                            BanglaFormat.formatTaka(summary.dueAmount),
+                            valueColor = ledgerColors.due,
+                            bold = true,
+                        )
+                        summary.hasAdvance -> LedgerSummaryRow(
+                            "সর্বমোট অগ্রিম (বেশি দিয়েছে)",
+                            BanglaFormat.formatTaka(summary.advanceAmount),
+                            valueColor = ledgerColors.profit,
+                            bold = true,
+                        )
+                        else -> LedgerSummaryRow(
+                            "সর্বমোট হিসাব",
+                            "পরিশোধিত (৳০)",
+                            valueColor = ledgerColors.profit,
+                            bold = true,
+                        )
+                    }
                 }
             }
         }
@@ -437,6 +475,14 @@ private fun ClientDetailScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    if (sItem.sale.laborBill > 0.0) {
+                        Text(
+                            "লেবার বিল: ${BanglaFormat.formatTaka(sItem.sale.laborBill)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ledgerColors.warning,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
                 }
             }
         }

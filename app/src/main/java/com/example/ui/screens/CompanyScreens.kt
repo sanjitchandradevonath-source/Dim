@@ -74,6 +74,7 @@ fun CompanyPurchaseScreen(
         companyName: String,
         dateKey: String,
         lines: List<PurchaseLineInput>,
+        laborBill: Double,
         paidNow: Double,
         method: String,
         note: String,
@@ -84,6 +85,7 @@ fun CompanyPurchaseScreen(
         newDateKey: String,
         newQuantity: Int,
         newUnitBuyPrice: Double,
+        newLaborBill: Double,
         newPaidAmount: Double,
         newNote: String,
         onDone: () -> Unit,
@@ -96,6 +98,7 @@ fun CompanyPurchaseScreen(
     var companyName by remember(state.raw.companyName) { mutableStateOf(state.raw.companyName) }
     var dateKey by remember { mutableStateOf(BanglaFormat.todayKey()) }
     var selectedSector by remember { mutableStateOf(EggSector.REGULAR) }
+    var laborBillText by remember { mutableStateOf("") }
     var paidNowText by remember { mutableStateOf("") }
     var method by remember { mutableStateOf(PaymentMethod.CASH) }
     var note by remember { mutableStateOf("") }
@@ -129,8 +132,10 @@ fun CompanyPurchaseScreen(
     val validDraftLines = allDraftLines.filter { it.second > 0 }
     val missingPriceCategories = validDraftLines.filter { it.third <= 0.0 }
     val totalEggs = validDraftLines.sumOf { it.second }
-    val grandTotal = validDraftLines.sumOf { it.second * it.third }
-    val paidNow = BanglaFormat.parseNumber(paidNowText)
+    val eggTotal = validDraftLines.sumOf { it.second * it.third }
+    val laborBill = BanglaFormat.parseNumber(laborBillText).coerceAtLeast(0.0)
+    val grandTotal = eggTotal + laborBill
+    val paidNow = BanglaFormat.parseNumber(paidNowText).coerceAtLeast(0.0)
     val addedCompanyDue = (grandTotal - paidNow).coerceAtLeast(0.0)
     val currentCompanyDue = state.companySummary.totalDueAmount
     val projectedCompanyDue = currentCompanyDue + addedCompanyDue
@@ -174,76 +179,105 @@ fun CompanyPurchaseScreen(
                         onSelect = { selectedSector = it },
                     )
 
-                    // Table column headers
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 4.dp, vertical = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text("ডিমের নাম", modifier = Modifier.weight(1.15f), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
-                        Text("পরিমাণ", modifier = Modifier.weight(0.9f), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
-                        Spacer(Modifier.width(6.dp))
-                        Text("ক্রয়মূল্য (৳)", modifier = Modifier.weight(0.9f), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
-                        Text("মোট", modifier = Modifier.weight(0.95f), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
-                    }
+                    // Spacious 2-row egg category cards so large numbers (e.g. 13000) are completely visible
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        visibleCategories.forEach { catState ->
+                            val cat = catState.category
+                            val qtyStr = qtyInputs[cat.id].orEmpty()
+                            val priceStr = buyPriceInputs[cat.id].orEmpty()
+                            val qty = BanglaFormat.parseInt(qtyStr)
+                            val price = BanglaFormat.parseNumber(priceStr)
+                            val lineTotal = qty * price
+                            val missingPrice = qty > 0 && price <= 0.0
+                            val isActive = qty > 0
 
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            Surface(
+                                color = when {
+                                    missingPrice -> ledgerColors.dueContainer.copy(alpha = 0.35f)
+                                    isActive -> ledgerColors.regularSectorContainer.copy(alpha = 0.35f)
+                                    else -> MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.65f)
+                                },
+                                shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(
+                                    1.dp,
+                                    when {
+                                        missingPrice -> ledgerColors.due.copy(alpha = 0.6f)
+                                        isActive -> ledgerColors.regularSector.copy(alpha = 0.45f)
+                                        else -> MaterialTheme.colorScheme.outlineVariant
+                                    },
+                                ),
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            modifier = Modifier.weight(1f),
+                                        ) {
+                                            Text(
+                                                text = cat.nameBn,
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.Bold,
+                                            )
+                                            Text(
+                                                text = "স্টক: ${BanglaFormat.formatInteger(catState.currentStockQty)}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                        Text(
+                                            text = BanglaFormat.formatTaka(lineTotal),
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (lineTotal > 0) ledgerColors.regularSector else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
 
-                    visibleCategories.forEach { catState ->
-                        val cat = catState.category
-                        val qtyStr = qtyInputs[cat.id].orEmpty()
-                        val priceStr = buyPriceInputs[cat.id].orEmpty()
-                        val qty = BanglaFormat.parseInt(qtyStr)
-                        val price = BanglaFormat.parseNumber(priceStr)
-                        val lineTotal = qty * price
-                        val missingPrice = qty > 0 && price <= 0.0
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Column(modifier = Modifier.weight(1.15f)) {
-                                Text(
-                                    text = cat.nameBn,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                                Text(
-                                    text = "স্টক: ${BanglaFormat.formatInteger(catState.currentStockQty)}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        verticalAlignment = Alignment.Top,
+                                    ) {
+                                        OutlinedTextField(
+                                            value = qtyStr,
+                                            onValueChange = { qtyInputs[cat.id] = it.filter { ch -> ch.isDigit() || ch in '০'..'৯' } },
+                                            singleLine = true,
+                                            label = { Text("পরিমাণ (পিস)") },
+                                            placeholder = { Text("০") },
+                                            supportingText = if (qty >= 1000) {
+                                                { Text("= ${BanglaFormat.formatInteger(qty)} পিস", fontWeight = FontWeight.SemiBold, color = ledgerColors.regularSector) }
+                                            } else null,
+                                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                            textStyle = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                                            modifier = Modifier
+                                                .weight(1.3f)
+                                                .testTag("purchase_qty_${cat.id}"),
+                                        )
+                                        OutlinedTextField(
+                                            value = priceStr,
+                                            onValueChange = { buyPriceInputs[cat.id] = it },
+                                            singleLine = true,
+                                            label = { Text("ক্রয়মূল্য (৳)") },
+                                            placeholder = { Text("দর") },
+                                            isError = missingPrice,
+                                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                            textStyle = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .testTag("purchase_buy_price_${cat.id}"),
+                                        )
+                                    }
+                                }
                             }
-                            OutlinedTextField(
-                                value = qtyStr,
-                                onValueChange = { qtyInputs[cat.id] = it.filter { ch -> ch.isDigit() || ch in '০'..'৯' } },
-                                singleLine = true,
-                                placeholder = { Text("০") },
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                modifier = Modifier
-                                    .weight(0.9f)
-                                    .testTag("purchase_qty_${cat.id}"),
-                            )
-                            OutlinedTextField(
-                                value = priceStr,
-                                onValueChange = { buyPriceInputs[cat.id] = it },
-                                singleLine = true,
-                                placeholder = { Text("দর") },
-                                isError = missingPrice,
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                                modifier = Modifier
-                                    .weight(0.9f)
-                                    .testTag("purchase_buy_price_${cat.id}"),
-                            )
-                            Text(
-                                text = BanglaFormat.formatTaka(lineTotal),
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Bold,
-                                color = if (lineTotal > 0) ledgerColors.regularSector else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.weight(0.95f),
-                            )
                         }
                     }
 
@@ -267,11 +301,28 @@ fun CompanyPurchaseScreen(
                     }
 
                     OutlinedTextField(
+                        value = laborBillText,
+                        onValueChange = { laborBillText = it },
+                        label = { Text("লেবার বিল (৳) — ঐচ্ছিক") },
+                        placeholder = { Text("০") },
+                        supportingText = if (laborBill > 0) {
+                            { Text("কোম্পানির পাওনায় লেবার বিল ${BanglaFormat.formatTaka(laborBill)} যুক্ত হবে") }
+                        } else null,
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        textStyle = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("purchase_labor_bill_input"),
+                    )
+
+                    OutlinedTextField(
                         value = paidNowText,
                         onValueChange = { paidNowText = it },
                         label = { Text("এখন পরিশোধ (৳) — ফাঁকা রাখলে পুরোটা পাওনা থাকবে") },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        textStyle = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
                         trailingIcon = {
                             if (grandTotal > 0) {
                                 TextButton(onClick = { paidNowText = BanglaFormat.formatDecimalPlain(grandTotal) }) {
@@ -302,7 +353,11 @@ fun CompanyPurchaseScreen(
                     ) {
                         Column(modifier = Modifier.padding(14.dp)) {
                             LedgerSummaryRow("মোট ডিমের সংখ্যা", "${BanglaFormat.formatInteger(totalEggs)} পিস")
-                            LedgerSummaryRow("সব ডিমের মোট ক্রয়মূল্য", BanglaFormat.formatTaka(grandTotal), bold = true)
+                            LedgerSummaryRow("সব ডিমের মোট ক্রয়মূল্য", BanglaFormat.formatTaka(eggTotal))
+                            if (laborBill > 0) {
+                                LedgerSummaryRow("লেবার বিল", BanglaFormat.formatTaka(laborBill), ledgerColors.warning)
+                            }
+                            LedgerSummaryRow("সর্বমোট বিল", BanglaFormat.formatTaka(grandTotal), bold = true)
                             if (paidNow > 0) {
                                 LedgerSummaryRow("এখন পরিশোধ", BanglaFormat.formatTaka(paidNow), ledgerColors.profit)
                             }
@@ -334,8 +389,9 @@ fun CompanyPurchaseScreen(
                                     val lines = validDraftLines.map { (catState, qty, price) ->
                                         PurchaseLineInput(catState.category, qty, price)
                                     }
-                                    onSaveBulkPurchases(companyName, dateKey, lines, paidNow, method, note) {
+                                    onSaveBulkPurchases(companyName, dateKey, lines, laborBill, paidNow, method, note) {
                                         qtyInputs.clear()
+                                        laborBillText = ""
                                         paidNowText = ""
                                         note = ""
                                     }
@@ -423,6 +479,14 @@ fun CompanyPurchaseScreen(
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.SemiBold,
                         )
+                        if (p.laborBill > 0.0) {
+                            Text(
+                                "লেবার বিল যুক্ত: ${BanglaFormat.formatTaka(p.laborBill)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ledgerColors.warning,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
                         val rowDue = (p.totalAmount - p.paidAmount).coerceAtLeast(0.0)
                         Text(
                             "তৎক্ষণাৎ পরিশোধ: ${BanglaFormat.formatTaka(p.paidAmount)} • বাকি: ${BanglaFormat.formatTaka(rowDue)}",
@@ -441,8 +505,8 @@ fun CompanyPurchaseScreen(
         EditPurchaseDialog(
             purchase = p,
             onDismiss = { purchaseToEdit = null },
-            onSave = { newDate, newQty, newPrice, newPaid, newNote ->
-                onUpdatePurchase(p, newDate, newQty, newPrice, newPaid, newNote) {
+            onSave = { newDate, newQty, newPrice, newLabor, newPaid, newNote ->
+                onUpdatePurchase(p, newDate, newQty, newPrice, newLabor, newPaid, newNote) {
                     purchaseToEdit = null
                 }
             },
@@ -465,18 +529,20 @@ fun CompanyPurchaseScreen(
 private fun EditPurchaseDialog(
     purchase: CompanyPurchaseEntity,
     onDismiss: () -> Unit,
-    onSave: (newDateKey: String, newQty: Int, newUnitPrice: Double, newPaid: Double, newNote: String) -> Unit,
+    onSave: (newDateKey: String, newQty: Int, newUnitPrice: Double, newLaborBill: Double, newPaid: Double, newNote: String) -> Unit,
 ) {
     var dateKey by remember { mutableStateOf(purchase.dateKey) }
     var qtyText by remember { mutableStateOf(purchase.quantity.toString()) }
     var unitPriceText by remember { mutableStateOf(BanglaFormat.formatDecimalPlain(purchase.unitBuyPrice)) }
+    var laborText by remember { mutableStateOf(if (purchase.laborBill > 0.0) BanglaFormat.formatDecimalPlain(purchase.laborBill) else "") }
     var paidText by remember { mutableStateOf(BanglaFormat.formatDecimalPlain(purchase.paidAmount)) }
     var noteText by remember { mutableStateOf(purchase.note) }
 
     val qty = BanglaFormat.parseInt(qtyText)
     val unitPrice = BanglaFormat.parseNumber(unitPriceText)
-    val paid = BanglaFormat.parseNumber(paidText)
-    val total = qty * unitPrice
+    val labor = BanglaFormat.parseNumber(laborText).coerceAtLeast(0.0)
+    val paid = BanglaFormat.parseNumber(paidText).coerceAtLeast(0.0)
+    val total = qty * unitPrice + labor
     val due = (total - paid).coerceAtLeast(0.0)
 
     AlertDialog(
@@ -489,6 +555,9 @@ private fun EditPurchaseDialog(
                     value = qtyText,
                     onValueChange = { qtyText = it.filter { ch -> ch.isDigit() || ch in '০'..'৯' } },
                     label = { Text("ডিমের পরিমাণ (পিস)") },
+                    supportingText = if (qty >= 1000) {
+                        { Text("= ${BanglaFormat.formatInteger(qty)} পিস", fontWeight = FontWeight.SemiBold) }
+                    } else null,
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     modifier = Modifier.fillMaxWidth(),
@@ -500,6 +569,15 @@ private fun EditPurchaseDialog(
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     modifier = Modifier.fillMaxWidth().testTag("edit_purchase_price_input"),
+                )
+                OutlinedTextField(
+                    value = laborText,
+                    onValueChange = { laborText = it },
+                    label = { Text("লেবার বিল (৳)") },
+                    placeholder = { Text("০") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    modifier = Modifier.fillMaxWidth().testTag("edit_purchase_labor_input"),
                 )
                 OutlinedTextField(
                     value = paidText,
@@ -529,7 +607,7 @@ private fun EditPurchaseDialog(
         },
         confirmButton = {
             Button(
-                onClick = { onSave(dateKey, qty, unitPrice, paid, noteText) },
+                onClick = { onSave(dateKey, qty, unitPrice, labor, paid, noteText) },
                 enabled = qty > 0 && unitPrice > 0.0,
                 modifier = Modifier.testTag("save_edit_purchase_btn"),
             ) { Text("আপডেট করুন") }
@@ -573,6 +651,14 @@ fun CompanyPaymentScreen(
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(cs.companyName, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    if (cs.totalLaborBill > 0.0) {
+                        Text(
+                            "মোট লেবার বিল (পাওনায় অন্তর্ভুক্ত): ${BanglaFormat.formatTaka(cs.totalLaborBill)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ledgerColors.warning,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),

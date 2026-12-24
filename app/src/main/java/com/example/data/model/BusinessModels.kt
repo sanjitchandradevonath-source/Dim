@@ -70,7 +70,13 @@ data class ClientSummary(
     val totalDue: Double,
     val totalEggsBought: Int,
     val lastActivityDateKey: String?,
-)
+    val totalLaborBill: Double = 0.0,
+) {
+    val dueAmount: Double get() = totalDue.coerceAtLeast(0.0)
+    val advanceAmount: Double get() = (-totalDue).coerceAtLeast(0.0)
+    val hasDue: Boolean get() = totalDue > 0.5
+    val hasAdvance: Boolean get() = totalDue < -0.5
+}
 
 data class CompanySummary(
     val companyName: String,
@@ -82,6 +88,7 @@ data class CompanySummary(
     val totalDueAmount: Double,
     val activePurchaseCount: Int,
     val activePaymentCount: Int,
+    val totalLaborBill: Double = 0.0,
 )
 
 data class DashboardMetrics(
@@ -99,6 +106,8 @@ data class DashboardMetrics(
     val allTimeDamageLoss: Double,
     val allTimeNetProfit: Double,
     val lowStockCount: Int,
+    val totalClientAdvance: Double = 0.0,
+    val totalLaborBillAllTime: Double = 0.0,
 )
 
 data class CategoryReportRow(

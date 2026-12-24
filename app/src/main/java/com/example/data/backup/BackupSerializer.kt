@@ -83,6 +83,7 @@ object BackupSerializer {
                         put("sector", s.sector)
                         put("totalAmount", s.totalAmount)
                         put("totalCostAmount", s.totalCostAmount)
+                        put("laborBill", s.laborBill)
                         put("note", s.note)
                         put("isCancelled", s.isCancelled)
                         put("createdAt", s.createdAt)
@@ -137,6 +138,7 @@ object BackupSerializer {
                         put("unitBuyPrice", p.unitBuyPrice)
                         put("totalAmount", p.totalAmount)
                         put("paidAmount", p.paidAmount)
+                        put("laborBill", p.laborBill)
                         put("note", p.note)
                         put("isCancelled", p.isCancelled)
                         put("createdAt", p.createdAt)
@@ -278,6 +280,7 @@ object BackupSerializer {
                 sector = o.getString("sector"),
                 totalAmount = o.getDouble("totalAmount"),
                 totalCostAmount = o.getDouble("totalCostAmount"),
+                laborBill = o.optDouble("laborBill", 0.0),
                 note = o.optString("note"),
                 isCancelled = o.optBoolean("isCancelled", false),
                 createdAt = o.optLong("createdAt"),
@@ -326,6 +329,7 @@ object BackupSerializer {
                 unitBuyPrice = o.getDouble("unitBuyPrice"),
                 totalAmount = o.getDouble("totalAmount"),
                 paidAmount = o.getDouble("paidAmount"),
+                laborBill = o.optDouble("laborBill", 0.0),
                 note = o.optString("note"),
                 isCancelled = o.optBoolean("isCancelled", false),
                 createdAt = o.optLong("createdAt"),

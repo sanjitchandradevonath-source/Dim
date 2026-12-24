@@ -183,7 +183,8 @@ object BusinessCalculator {
         val salesWithItems = raw.sales.map { sale ->
             val items = itemsBySaleId[sale.id].orEmpty()
             val cost = if (sale.isCancelled) 0.0 else (saleCostAccumulator[sale.id] ?: sale.totalCostAmount)
-            val profit = if (sale.isCancelled) 0.0 else (sale.totalAmount - cost)
+            val eggRevenue = (sale.totalAmount - sale.laborBill).coerceAtLeast(0.0)
+            val profit = if (sale.isCancelled) 0.0 else (eggRevenue - cost)
             SaleWithItems(
                 sale = sale,
                 clientName = clientNameMap[sale.clientId] ?: "অজানা ক্লায়েন্ট",
@@ -193,7 +194,7 @@ object BusinessCalculator {
             )
         }
 
-        // Client summaries (regular & hatching broken out separately, combined total due)
+        // Client summaries (regular & hatching broken out separately, combined total due / advance)
         val salesByClient = activeSales.groupBy { it.clientId }
         val paymentsByClient = activeClientPayments.groupBy { it.clientId }
         val clientSummaries = raw.clients.map { client ->
@@ -202,6 +203,7 @@ object BusinessCalculator {
             val regularTotal = cSales.filter { it.sector == EggSector.REGULAR }.sumOf { it.totalAmount }
             val hatchingTotal = cSales.filter { it.sector == EggSector.HATCHING }.sumOf { it.totalAmount }
             val totalSales = regularTotal + hatchingTotal
+            val totalLabor = cSales.sumOf { it.laborBill }
             val totalPaid = cPayments.sumOf { it.amount }
             val eggsBought = cSales.flatMap { itemsBySaleId[it.id].orEmpty() }.sumOf { it.quantity }
             val lastSaleDate = cSales.maxOfOrNull { it.dateKey }
@@ -217,12 +219,14 @@ object BusinessCalculator {
                 totalDue = totalSales - totalPaid,
                 totalEggsBought = eggsBought,
                 lastActivityDateKey = lastActivity,
+                totalLaborBill = totalLabor,
             )
         }
 
         // Company summary (single supplier company)
         val totalCompanyPurchasedQty = activePurchases.sumOf { it.quantity }
         val totalCompanyPurchaseAmount = activePurchases.sumOf { it.totalAmount }
+        val totalCompanyLaborBill = activePurchases.sumOf { it.laborBill }
         val totalCompanyPaidAmount = activeCompanyPayments.sumOf { it.amount }
         val paidFromClientsAmount = activeCompanyPayments.filter { !it.linkedClientPaymentId.isNullOrBlank() }.sumOf { it.amount }
         val paidDirectAmount = totalCompanyPaidAmount - paidFromClientsAmount
@@ -236,6 +240,7 @@ object BusinessCalculator {
             totalDueAmount = totalCompanyPurchaseAmount - totalCompanyPaidAmount,
             activePurchaseCount = activePurchases.size,
             activePaymentCount = activeCompanyPayments.size,
+            totalLaborBill = totalCompanyLaborBill,
         )
 
         // Dashboard metrics
@@ -258,7 +263,9 @@ object BusinessCalculator {
         val allTimeExpenses = activeExpenses.sumOf { it.amount }
         val allTimeNetProfit = allTimeGrossProfit - allTimeExpenses - allTimeDamageLoss
 
-        val totalClientDue = clientSummaries.sumOf { it.totalDue.coerceAtLeast(0.0) }
+        val totalClientDue = clientSummaries.sumOf { it.dueAmount }
+        val totalClientAdvance = clientSummaries.sumOf { it.advanceAmount }
+        val totalLaborAllTime = activeSales.sumOf { it.laborBill } + activePurchases.sumOf { it.laborBill }
         val totalStockEggs = categoryStates.sumOf { it.currentStockQty }
         val lowStockCount = categoryStates.count { it.isLowStock }
 
@@ -277,6 +284,8 @@ object BusinessCalculator {
             allTimeDamageLoss = allTimeDamageLoss,
             allTimeNetProfit = allTimeNetProfit,
             lowStockCount = lowStockCount,
+            totalClientAdvance = totalClientAdvance,
+            totalLaborBillAllTime = totalLaborAllTime,
         )
 
         return ComputedLedgerState(
