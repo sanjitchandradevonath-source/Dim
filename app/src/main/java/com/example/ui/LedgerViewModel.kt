@@ -24,6 +24,7 @@ import com.example.data.local.SettingKeys
 import com.example.data.local.StockAdjustmentEntity
 import com.example.data.model.ComputedLedgerState
 import com.example.data.repository.LedgerRepository
+import com.example.data.repository.PurchaseLineInput
 import com.example.data.repository.SaleLineInput
 import com.example.util.BanglaFormat
 import kotlinx.coroutines.Dispatchers
@@ -159,10 +160,15 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     // --- Business Operations ---
-    fun updateCategoryPrice(category: EggCategoryEntity, price: Double, threshold: Int? = null, onDone: () -> Unit = {}) =
-        runAction("${category.nameBn} ডিমের নতুন দাম সংরক্ষিত হয়েছে", onDone) {
-            repository.updateCategoryPrice(category, price, threshold)
-        }
+    fun updateCategoryPrice(
+        category: EggCategoryEntity,
+        sellPrice: Double,
+        buyPrice: Double? = null,
+        threshold: Int? = null,
+        onDone: () -> Unit = {},
+    ) = runAction("${category.nameBn} ডিমের ক্রয় ও বিক্রয়মূল্য সংরক্ষিত হয়েছে", onDone) {
+        repository.updateCategoryPrice(category, sellPrice, buyPrice, threshold)
+    }
 
     fun addClient(name: String, phone: String, address: String, onDone: (ClientEntity) -> Unit = {}) {
         if (_isSaving.value) return
@@ -251,6 +257,30 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
                 companyName, dateKey, category, quantity, unitBuyPrice, paidNow, method, note, idempotencyId
             )
         }
+    }
+
+    fun saveBulkCompanyPurchases(
+        companyName: String,
+        dateKey: String,
+        lines: List<PurchaseLineInput>,
+        paidNow: Double,
+        method: String,
+        note: String,
+        onDone: () -> Unit = {},
+    ) = runAction("সব ডিমের ক্রয় হিসাব ও কোম্পানির পাওনা আপডেট হয়েছে", onDone) {
+        repository.addBulkCompanyPurchases(companyName, dateKey, lines, paidNow, method, note)
+    }
+
+    fun updateCompanyPurchase(
+        purchase: CompanyPurchaseEntity,
+        newDateKey: String,
+        newQuantity: Int,
+        newUnitBuyPrice: Double,
+        newPaidAmount: Double,
+        newNote: String,
+        onDone: () -> Unit = {},
+    ) = runAction("ক্রয়মূল্য ও কোম্পানির পাওনা পুনঃগণনা হয়েছে", onDone) {
+        repository.updateCompanyPurchase(purchase, newDateKey, newQuantity, newUnitBuyPrice, newPaidAmount, newNote)
     }
 
     fun cancelCompanyPurchase(purchase: CompanyPurchaseEntity) =

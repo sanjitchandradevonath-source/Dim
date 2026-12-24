@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Info
@@ -42,12 +43,13 @@ import com.example.data.local.EggSector
 import com.example.data.model.ComputedLedgerState
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.SectorBadge
+import com.example.ui.theme.LocalLedgerColors
 import com.example.util.BanglaFormat
 
 @Composable
 fun PriceSettingsScreen(
     state: ComputedLedgerState,
-    onUpdatePrice: (category: EggCategoryEntity, newPrice: Double, newLowThreshold: Int) -> Unit,
+    onUpdatePrice: (category: EggCategoryEntity, newBuyPrice: Double, newSellPrice: Double, newLowThreshold: Int) -> Unit,
     onError: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -72,7 +74,7 @@ fun PriceSettingsScreen(
                 ) {
                     Icon(Icons.Rounded.Info, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                     Text(
-                        text = "দাম পরিবর্তন করলে শুধুমাত্র নতুন বিক্রির ক্ষেত্রে নতুন দাম কার্যকর হবে। পুরোনো সব বিক্রির হিসাব আগের দামেই সুরক্ষিত থাকবে।",
+                        text = "এখান থেকে প্রতিটি ডিমের ক্রয়মূল্য ও বিক্রয়মূল্য দুটোই পরিবর্তন করতে পারবেন। দাম বদলালে শুধুমাত্র নতুন ক্রয় ও বিক্রিতে কার্যকর হবে—পুরোনো হিসাব অপরিবর্তিত থাকবে।",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onPrimaryContainer,
                     )
@@ -80,7 +82,7 @@ fun PriceSettingsScreen(
             }
         }
 
-        item { SectionHeader(title = "সাধারণ ডিমের বিক্রয়মূল্য") }
+        item { SectionHeader(title = "সাধারণ ডিমের ক্রয় ও বিক্রয়মূল্য") }
         items(regularCats, key = { it.category.id }) { catState ->
             PriceEditorCard(
                 category = catState.category,
@@ -92,7 +94,7 @@ fun PriceSettingsScreen(
 
         item {
             Spacer(Modifier.height(4.dp))
-            SectionHeader(title = "হ্যাচিং ডিমের বিক্রয়মূল্য")
+            SectionHeader(title = "হ্যাচিং ডিমের ক্রয় ও বিক্রয়মূল্য")
         }
         items(hatchingCats, key = { it.category.id }) { catState ->
             PriceEditorCard(
@@ -111,15 +113,27 @@ fun PriceSettingsScreen(
 private fun PriceEditorCard(
     category: EggCategoryEntity,
     avgBuyPrice: Double,
-    onSave: (EggCategoryEntity, Double, Int) -> Unit,
+    onSave: (EggCategoryEntity, Double, Double, Int) -> Unit,
     onError: (String) -> Unit,
 ) {
-    var priceText by remember(category.defaultSellPrice) {
+    val ledgerColors = LocalLedgerColors.current
+    var buyPriceText by remember(category.id, category.defaultBuyPrice) {
+        mutableStateOf(
+            if (category.defaultBuyPrice > 0.0) BanglaFormat.formatDecimalPlain(category.defaultBuyPrice)
+            else if (avgBuyPrice > 0.0) BanglaFormat.formatDecimalPlain(avgBuyPrice)
+            else ""
+        )
+    }
+    var sellPriceText by remember(category.id, category.defaultSellPrice) {
         mutableStateOf(BanglaFormat.formatDecimalPlain(category.defaultSellPrice))
     }
-    var thresholdText by remember(category.lowStockThreshold) {
+    var thresholdText by remember(category.id, category.lowStockThreshold) {
         mutableStateOf(category.lowStockThreshold.toString())
     }
+
+    val draftBuy = BanglaFormat.parseNumber(buyPriceText)
+    val draftSell = BanglaFormat.parseNumber(sellPriceText)
+    val draftMargin = draftSell - draftBuy
 
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest),
@@ -135,47 +149,82 @@ private fun PriceEditorCard(
                     Text(category.nameBn, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     SectorBadge(category.sector)
                 }
+                if (draftBuy > 0.0 && draftSell > 0.0) {
+                    Surface(
+                        color = if (draftMargin >= 0) ledgerColors.profitContainer else ledgerColors.dueContainer,
+                        shape = RoundedCornerShape(8.dp),
+                    ) {
+                        Text(
+                            text = "লাভ: ${BanglaFormat.formatUnitPrice(draftMargin)}/পিস",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = if (draftMargin >= 0) ledgerColors.profit else ledgerColors.due,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        )
+                    }
+                }
+            }
+
+            if (avgBuyPrice > 0.0) {
                 Text(
-                    "গড় ক্রয়: ${BanglaFormat.formatUnitPrice(avgBuyPrice)}",
-                    style = MaterialTheme.typography.labelMedium,
+                    text = "বর্তমান গড় ক্রয়মূল্য (WAC): ${BanglaFormat.formatUnitPrice(avgBuyPrice)}",
+                    style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                OutlinedTextField(
+                    value = buyPriceText,
+                    onValueChange = { buyPriceText = it },
+                    label = { Text("ক্রয়মূল্য (৳/পিস)") },
+                    singleLine = true,
+                    placeholder = { Text("০") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    modifier = Modifier.weight(1f).testTag("buy_price_input_${category.id}"),
+                )
+                OutlinedTextField(
+                    value = sellPriceText,
+                    onValueChange = { sellPriceText = it },
+                    label = { Text("বিক্রয়মূল্য (৳/পিস)") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    modifier = Modifier.weight(1f).testTag("price_input_${category.id}"),
+                )
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 OutlinedTextField(
-                    value = priceText,
-                    onValueChange = { priceText = it },
-                    label = { Text("বিক্রয়মূল্য (৳/পিস)") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    modifier = Modifier.weight(1.2f).testTag("price_input_${category.id}"),
-                )
-                OutlinedTextField(
                     value = thresholdText,
                     onValueChange = { thresholdText = it.filter { ch -> ch.isDigit() || ch in '০'..'৯' } },
-                    label = { Text("কম স্টক সীমা") },
+                    label = { Text("কম স্টক সতর্কতা সীমা (পিস)") },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    modifier = Modifier.weight(0.9f),
+                    modifier = Modifier.weight(1f),
                 )
                 Button(
                     onClick = {
-                        val p = BanglaFormat.parseNumber(priceText)
+                        val b = BanglaFormat.parseNumber(buyPriceText)
+                        val s = BanglaFormat.parseNumber(sellPriceText)
                         val t = BanglaFormat.parseInt(thresholdText).coerceAtLeast(0)
-                        if (p <= 0.0) {
-                            onError("সঠিক বিক্রয়মূল্য লিখুন।")
-                        } else {
-                            onSave(category, p, t)
+                        when {
+                            b < 0.0 -> onError("ক্রয়মূল্য ঋণাত্মক হতে পারবে না।")
+                            s <= 0.0 -> onError("সঠিক বিক্রয়মূল্য লিখুন।")
+                            else -> onSave(category, b, s, t)
                         }
                     },
                     modifier = Modifier.height(52.dp).testTag("save_price_${category.id}"),
                 ) {
                     Icon(Icons.Rounded.Save, contentDescription = "সংরক্ষণ", modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(4.dp))
+                    Spacer(Modifier.width(6.dp))
                     Text("সেভ")
                 }
             }

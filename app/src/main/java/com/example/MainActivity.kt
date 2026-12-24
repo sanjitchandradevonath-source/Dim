@@ -358,7 +358,8 @@ fun DimHisabApp(
                         AppScreen.COMPANY_PURCHASE -> CompanyPurchaseScreen(
                             state = state,
                             isSaving = isSaving,
-                            onSavePurchase = viewModel::saveCompanyPurchase,
+                            onSaveBulkPurchases = viewModel::saveBulkCompanyPurchases,
+                            onUpdatePurchase = viewModel::updateCompanyPurchase,
                             onCancelPurchase = viewModel::cancelCompanyPurchase,
                             onError = viewModel::postMessage,
                             modifier = contentModifier,
@@ -380,8 +381,13 @@ fun DimHisabApp(
                         )
                         AppScreen.PRICE_SETTINGS -> PriceSettingsScreen(
                             state = state,
-                            onUpdatePrice = { cat, price, threshold ->
-                                viewModel.updateCategoryPrice(cat, price, threshold)
+                            onUpdatePrice = { cat, buyPrice, sellPrice, threshold ->
+                                viewModel.updateCategoryPrice(
+                                    category = cat,
+                                    sellPrice = sellPrice,
+                                    buyPrice = buyPrice,
+                                    threshold = threshold,
+                                )
                             },
                             onError = viewModel::postMessage,
                             modifier = contentModifier,

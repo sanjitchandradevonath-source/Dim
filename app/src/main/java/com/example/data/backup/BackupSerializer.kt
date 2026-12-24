@@ -53,6 +53,7 @@ object BackupSerializer {
                         put("sector", c.sector)
                         put("nameBn", c.nameBn)
                         put("defaultSellPrice", c.defaultSellPrice)
+                        put("defaultBuyPrice", c.defaultBuyPrice)
                         put("sortOrder", c.sortOrder)
                         put("lowStockThreshold", c.lowStockThreshold)
                     })
@@ -251,6 +252,7 @@ object BackupSerializer {
                 defaultSellPrice = o.getDouble("defaultSellPrice"),
                 sortOrder = o.getInt("sortOrder"),
                 lowStockThreshold = o.optInt("lowStockThreshold", 100),
+                defaultBuyPrice = o.optDouble("defaultBuyPrice", 0.0),
             )
         }
         require(categories.isNotEmpty()) { "ব্যাকআপে কোনো ডিমের ক্যাটাগরি পাওয়া যায়নি।" }

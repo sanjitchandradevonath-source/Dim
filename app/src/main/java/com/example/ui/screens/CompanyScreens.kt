@@ -21,25 +21,24 @@ import androidx.compose.material.icons.rounded.AttachMoney
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.LocalShipping
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExposedDropdownMenuBox
-import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -51,10 +50,10 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.data.local.CompanyPaymentEntity
 import com.example.data.local.CompanyPurchaseEntity
-import com.example.data.local.EggCategoryEntity
 import com.example.data.local.EggSector
 import com.example.data.local.PaymentMethod
 import com.example.data.model.ComputedLedgerState
+import com.example.data.repository.PurchaseLineInput
 import com.example.ui.components.CancelledBadge
 import com.example.ui.components.ConfirmActionDialog
 import com.example.ui.components.DateSelectorField
@@ -63,23 +62,30 @@ import com.example.ui.components.LedgerSummaryRow
 import com.example.ui.components.PaymentMethodChips
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.SectorBadge
+import com.example.ui.components.SectorSegmentedToggle
 import com.example.ui.theme.LocalLedgerColors
 import com.example.util.BanglaFormat
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CompanyPurchaseScreen(
     state: ComputedLedgerState,
     isSaving: Boolean,
-    onSavePurchase: (
+    onSaveBulkPurchases: (
         companyName: String,
         dateKey: String,
-        category: EggCategoryEntity,
-        quantity: Int,
-        unitBuyPrice: Double,
+        lines: List<PurchaseLineInput>,
         paidNow: Double,
         method: String,
         note: String,
+        onDone: () -> Unit,
+    ) -> Unit,
+    onUpdatePurchase: (
+        purchase: CompanyPurchaseEntity,
+        newDateKey: String,
+        newQuantity: Int,
+        newUnitBuyPrice: Double,
+        newPaidAmount: Double,
+        newNote: String,
         onDone: () -> Unit,
     ) -> Unit,
     onCancelPurchase: (CompanyPurchaseEntity) -> Unit,
@@ -89,29 +95,54 @@ fun CompanyPurchaseScreen(
     val ledgerColors = LocalLedgerColors.current
     var companyName by remember(state.raw.companyName) { mutableStateOf(state.raw.companyName) }
     var dateKey by remember { mutableStateOf(BanglaFormat.todayKey()) }
-    var selectedCatId by remember(state.raw.categories) {
-        mutableStateOf(state.raw.categories.firstOrNull()?.id.orEmpty())
-    }
-    var catDropdownExpanded by remember { mutableStateOf(false) }
-    var qtyText by remember { mutableStateOf("") }
-    var unitPriceText by remember { mutableStateOf("") }
+    var selectedSector by remember { mutableStateOf(EggSector.REGULAR) }
     var paidNowText by remember { mutableStateOf("") }
     var method by remember { mutableStateOf(PaymentMethod.CASH) }
     var note by remember { mutableStateOf("") }
     var purchaseToCancel by remember { mutableStateOf<CompanyPurchaseEntity?>(null) }
+    var purchaseToEdit by remember { mutableStateOf<CompanyPurchaseEntity?>(null) }
 
-    val selectedCat = state.raw.categories.find { it.id == selectedCatId } ?: state.raw.categories.firstOrNull()
-    val qty = BanglaFormat.parseInt(qtyText)
-    val unitPrice = BanglaFormat.parseNumber(unitPriceText)
-    val totalAmount = qty * unitPrice
+    // Draft quantities & editable unit buy prices across ALL categories simultaneously
+    val qtyInputs = remember { mutableStateMapOf<String, String>() }
+    val buyPriceInputs = remember { mutableStateMapOf<String, String>() }
+
+    LaunchedEffect(state.categoryStates) {
+        state.categoryStates.forEach { catState ->
+            val cat = catState.category
+            if (!buyPriceInputs.containsKey(cat.id)) {
+                val initialPrice = when {
+                    cat.defaultBuyPrice > 0.0 -> cat.defaultBuyPrice
+                    catState.weightedAvgBuyPrice > 0.0 -> catState.weightedAvgBuyPrice
+                    else -> 0.0
+                }
+                buyPriceInputs[cat.id] = if (initialPrice > 0.0) BanglaFormat.formatDecimalPlain(initialPrice) else ""
+            }
+        }
+    }
+
+    val allDraftLines = state.categoryStates.map { catState ->
+        val cat = catState.category
+        val qty = BanglaFormat.parseInt(qtyInputs[cat.id].orEmpty())
+        val price = BanglaFormat.parseNumber(buyPriceInputs[cat.id].orEmpty())
+        Triple(catState, qty, price)
+    }
+    val validDraftLines = allDraftLines.filter { it.second > 0 }
+    val missingPriceCategories = validDraftLines.filter { it.third <= 0.0 }
+    val totalEggs = validDraftLines.sumOf { it.second }
+    val grandTotal = validDraftLines.sumOf { it.second * it.third }
     val paidNow = BanglaFormat.parseNumber(paidNowText)
-    val dueAmount = (totalAmount - paidNow).coerceAtLeast(0.0)
+    val addedCompanyDue = (grandTotal - paidNow).coerceAtLeast(0.0)
+    val currentCompanyDue = state.companySummary.totalDueAmount
+    val projectedCompanyDue = currentCompanyDue + addedCompanyDue
+
+    val visibleCategories = state.categoryStates.filter { it.category.sector == selectedSector }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
+        // Entry Form Card: Multi-Category Bulk Company Purchase
         item {
             Card(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest),
@@ -121,7 +152,7 @@ fun CompanyPurchaseScreen(
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     SectionHeader(
                         title = "কোম্পানি থেকে ডিম ক্রয়",
-                        subtitle = "একক সরবরাহকারী কোম্পানির ক্রয় ও স্টক যোগ করুন",
+                        subtitle = "ডিমের সংখ্যা বসালেই সব ডিমের ক্রয়মূল্য ও কোম্পানির পাওনা হিসাব হবে",
                     )
 
                     OutlinedTextField(
@@ -138,74 +169,112 @@ fun CompanyPurchaseScreen(
                         onDateSelected = { dateKey = it },
                     )
 
-                    ExposedDropdownMenuBox(
-                        expanded = catDropdownExpanded,
-                        onExpandedChange = { catDropdownExpanded = it },
+                    SectorSegmentedToggle(
+                        selectedSector = selectedSector,
+                        onSelect = { selectedSector = it },
+                    )
+
+                    // Table column headers
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        OutlinedTextField(
-                            value = selectedCat?.let { "${it.nameBn} (${EggSector.labelBn(it.sector)})" } ?: "ক্যাটাগরি নির্বাচন করুন",
-                            onValueChange = {},
-                            readOnly = true,
-                            label = { Text("ডিমের ক্যাটাগরি") },
-                            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(catDropdownExpanded) },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .menuAnchor(MenuAnchorType.PrimaryNotEditable),
-                        )
-                        ExposedDropdownMenu(
-                            expanded = catDropdownExpanded,
-                            onDismissRequest = { catDropdownExpanded = false },
+                        Text("ডিমের নাম", modifier = Modifier.weight(1.15f), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                        Text("পরিমাণ", modifier = Modifier.weight(0.9f), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.width(6.dp))
+                        Text("ক্রয়মূল্য (৳)", modifier = Modifier.weight(0.9f), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                        Text("মোট", modifier = Modifier.weight(0.95f), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                    visibleCategories.forEach { catState ->
+                        val cat = catState.category
+                        val qtyStr = qtyInputs[cat.id].orEmpty()
+                        val priceStr = buyPriceInputs[cat.id].orEmpty()
+                        val qty = BanglaFormat.parseInt(qtyStr)
+                        val price = BanglaFormat.parseNumber(priceStr)
+                        val lineTotal = qty * price
+                        val missingPrice = qty > 0 && price <= 0.0
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            state.raw.categories.forEach { cat ->
-                                val curStock = state.categoryStateById(cat.id)?.currentStockQty ?: 0
-                                DropdownMenuItem(
-                                    text = {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                        ) {
-                                            Text("${cat.nameBn} (${EggSector.labelBn(cat.sector)})", fontWeight = FontWeight.SemiBold)
-                                            Spacer(Modifier.width(8.dp))
-                                            Text("স্টক ${BanglaFormat.formatInteger(curStock)}", style = MaterialTheme.typography.labelSmall)
-                                        }
-                                    },
-                                    onClick = {
-                                        selectedCatId = cat.id
-                                        catDropdownExpanded = false
-                                    },
+                            Column(modifier = Modifier.weight(1.15f)) {
+                                Text(
+                                    text = cat.nameBn,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    text = "স্টক: ${BanglaFormat.formatInteger(catState.currentStockQty)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
+                            OutlinedTextField(
+                                value = qtyStr,
+                                onValueChange = { qtyInputs[cat.id] = it.filter { ch -> ch.isDigit() || ch in '০'..'৯' } },
+                                singleLine = true,
+                                placeholder = { Text("০") },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                modifier = Modifier
+                                    .weight(0.9f)
+                                    .testTag("purchase_qty_${cat.id}"),
+                            )
+                            OutlinedTextField(
+                                value = priceStr,
+                                onValueChange = { buyPriceInputs[cat.id] = it },
+                                singleLine = true,
+                                placeholder = { Text("দর") },
+                                isError = missingPrice,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                modifier = Modifier
+                                    .weight(0.9f)
+                                    .testTag("purchase_buy_price_${cat.id}"),
+                            )
+                            Text(
+                                text = BanglaFormat.formatTaka(lineTotal),
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = if (lineTotal > 0) ledgerColors.regularSector else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(0.95f),
+                            )
                         }
                     }
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        OutlinedTextField(
-                            value = qtyText,
-                            onValueChange = { qtyText = it.filter { ch -> ch.isDigit() || ch in '০'..'৯' } },
-                            label = { Text("ডিমের পরিমাণ (পিস)") },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            modifier = Modifier.weight(1f).testTag("purchase_qty_input"),
-                        )
-                        OutlinedTextField(
-                            value = unitPriceText,
-                            onValueChange = { unitPriceText = it },
-                            label = { Text("প্রতি পিস ক্রয়মূল্য (৳)") },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                            modifier = Modifier.weight(1f).testTag("purchase_price_input"),
-                        )
+                    // Show summary chip if user also entered quantities in the OTHER sector!
+                    val otherSectorItems = validDraftLines.filter { it.first.category.sector != selectedSector }
+                    if (otherSectorItems.isNotEmpty()) {
+                        Surface(
+                            color = ledgerColors.hatchingSectorContainer.copy(alpha = 0.65f),
+                            shape = RoundedCornerShape(10.dp),
+                        ) {
+                            Text(
+                                text = "অন্য সেক্টর থেকেও যুক্ত: " + otherSectorItems.joinToString(", ") {
+                                    "${it.first.category.nameBn} ${BanglaFormat.formatInteger(it.second)} পিস"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = ledgerColors.hatchingSector,
+                                modifier = Modifier.fillMaxWidth().padding(10.dp),
+                            )
+                        }
                     }
 
                     OutlinedTextField(
                         value = paidNowText,
                         onValueChange = { paidNowText = it },
-                        label = { Text("এখন পরিশোধ (৳)") },
+                        label = { Text("এখন পরিশোধ (৳) — ফাঁকা রাখলে পুরোটা পাওনা থাকবে") },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         trailingIcon = {
-                            if (totalAmount > 0) {
-                                TextButton(onClick = { paidNowText = BanglaFormat.formatDecimalPlain(totalAmount) }) {
+                            if (grandTotal > 0) {
+                                TextButton(onClick = { paidNowText = BanglaFormat.formatDecimalPlain(grandTotal) }) {
                                     Text("সম্পূর্ণ")
                                 }
                             }
@@ -226,18 +295,29 @@ fun CompanyPurchaseScreen(
                         modifier = Modifier.fillMaxWidth(),
                     )
 
+                    // Live Grand Total & Projected Company Payable Card
                     Surface(
                         color = ledgerColors.regularSectorContainer.copy(alpha = 0.55f),
                         shape = RoundedCornerShape(14.dp),
                     ) {
                         Column(modifier = Modifier.padding(14.dp)) {
-                            LedgerSummaryRow("মোট ক্রয়মূল্য", BanglaFormat.formatTaka(totalAmount), bold = true)
-                            LedgerSummaryRow("এখন পরিশোধ", BanglaFormat.formatTaka(paidNow), ledgerColors.profit)
-                            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp), color = MaterialTheme.colorScheme.outlineVariant)
+                            LedgerSummaryRow("মোট ডিমের সংখ্যা", "${BanglaFormat.formatInteger(totalEggs)} পিস")
+                            LedgerSummaryRow("সব ডিমের মোট ক্রয়মূল্য", BanglaFormat.formatTaka(grandTotal), bold = true)
+                            if (paidNow > 0) {
+                                LedgerSummaryRow("এখন পরিশোধ", BanglaFormat.formatTaka(paidNow), ledgerColors.profit)
+                            }
                             LedgerSummaryRow(
-                                "কোম্পানির বকেয়া",
-                                BanglaFormat.formatTaka(dueAmount),
-                                valueColor = if (dueAmount > 0.5) ledgerColors.due else ledgerColors.profit,
+                                "এই ক্রয়ে কোম্পানির নতুন পাওনা",
+                                BanglaFormat.formatTaka(addedCompanyDue),
+                                valueColor = if (addedCompanyDue > 0.5) ledgerColors.due else ledgerColors.profit,
+                                bold = true,
+                            )
+                            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp), color = MaterialTheme.colorScheme.outlineVariant)
+                            LedgerSummaryRow("আগের কোম্পানি পাওনা", BanglaFormat.formatTaka(currentCompanyDue))
+                            LedgerSummaryRow(
+                                "মোট কোম্পানি পাওনা (হিসাব শেষে)",
+                                BanglaFormat.formatTaka(projectedCompanyDue),
+                                valueColor = if (projectedCompanyDue > 0.5) ledgerColors.due else ledgerColors.profit,
                                 bold = true,
                             )
                         }
@@ -246,16 +326,19 @@ fun CompanyPurchaseScreen(
                     Button(
                         onClick = {
                             when {
-                                selectedCat == null -> onError("ডিমের ক্যাটাগরি নির্বাচন করুন।")
-                                qty <= 0 -> onError("সঠিক পরিমাণ লিখুন।")
-                                unitPrice <= 0.0 -> onError("প্রতি পিস ক্রয়মূল্য লিখুন।")
-                                else -> onSavePurchase(
-                                    companyName, dateKey, selectedCat, qty, unitPrice, paidNow, method, note
-                                ) {
-                                    qtyText = ""
-                                    unitPriceText = ""
-                                    paidNowText = ""
-                                    note = ""
+                                validDraftLines.isEmpty() -> onError("অন্তত একটি ডিমের পরিমাণ লিখুন।")
+                                missingPriceCategories.isNotEmpty() -> onError(
+                                    "${missingPriceCategories.joinToString(", ") { it.first.category.nameBn }} ডিমের ক্রয়মূল্য বসান।"
+                                )
+                                else -> {
+                                    val lines = validDraftLines.map { (catState, qty, price) ->
+                                        PurchaseLineInput(catState.category, qty, price)
+                                    }
+                                    onSaveBulkPurchases(companyName, dateKey, lines, paidNow, method, note) {
+                                        qtyInputs.clear()
+                                        paidNowText = ""
+                                        note = ""
+                                    }
                                 }
                             }
                         },
@@ -264,7 +347,12 @@ fun CompanyPurchaseScreen(
                     ) {
                         Icon(Icons.Rounded.CheckCircle, contentDescription = null, modifier = Modifier.size(20.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text(if (isSaving) "সংরক্ষণ হচ্ছে..." else "ক্রয় সংরক্ষণ করুন", fontWeight = FontWeight.Bold)
+                        Text(
+                            if (isSaving) "সংরক্ষণ হচ্ছে..."
+                            else "ক্রয় ও কোম্পানির পাওনায় যুক্ত করুন (${BanglaFormat.formatTaka(grandTotal)})",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                        )
                     }
                 }
             }
@@ -273,7 +361,7 @@ fun CompanyPurchaseScreen(
         item {
             SectionHeader(
                 title = "কোম্পানি ক্রয়ের তালিকা",
-                subtitle = "মোট কেনা: ${BanglaFormat.formatInteger(state.companySummary.totalPurchasedQty)} পিস • ${BanglaFormat.formatTaka(state.companySummary.totalPurchaseAmount)}",
+                subtitle = "মোট কেনা: ${BanglaFormat.formatInteger(state.companySummary.totalPurchasedQty)} পিস • কোম্পানি পাবে: ${BanglaFormat.formatTaka(state.companySummary.totalDueAmount)}",
             )
         }
 
@@ -282,7 +370,7 @@ fun CompanyPurchaseScreen(
                 EmptyStateCard(
                     icon = Icons.Rounded.LocalShipping,
                     title = "এখনো কোনো কোম্পানি ক্রয় নেই",
-                    subtitle = "ডিম কিনলে স্টক ও গড় ক্রয়মূল্য (WAC) স্বয়ংক্রিয়ভাবে হিসাব হবে।",
+                    subtitle = "ডিমের সংখ্যা বসালেই মোট ক্রয়মূল্য ও কোম্পানির পাওনা স্বয়ংক্রিয়ভাবে হিসাব হবে।",
                 )
             }
         } else {
@@ -313,8 +401,20 @@ fun CompanyPurchaseScreen(
                                 )
                             }
                             if (!p.isCancelled) {
-                                IconButton(onClick = { purchaseToCancel = p }) {
-                                    Icon(Icons.Rounded.DeleteOutline, contentDescription = "ক্রয় বাতিল", tint = ledgerColors.due)
+                                Row {
+                                    IconButton(
+                                        onClick = { purchaseToEdit = p },
+                                        modifier = Modifier.testTag("edit_purchase_${p.id}"),
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.Edit,
+                                            contentDescription = "ক্রয়মূল্য সংশোধন করুন",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                        )
+                                    }
+                                    IconButton(onClick = { purchaseToCancel = p }) {
+                                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "ক্রয় বাতিল", tint = ledgerColors.due)
+                                    }
                                 }
                             }
                         }
@@ -337,6 +437,18 @@ fun CompanyPurchaseScreen(
         item { Spacer(Modifier.height(16.dp)) }
     }
 
+    purchaseToEdit?.let { p ->
+        EditPurchaseDialog(
+            purchase = p,
+            onDismiss = { purchaseToEdit = null },
+            onSave = { newDate, newQty, newPrice, newPaid, newNote ->
+                onUpdatePurchase(p, newDate, newQty, newPrice, newPaid, newNote) {
+                    purchaseToEdit = null
+                }
+            },
+        )
+    }
+
     purchaseToCancel?.let { p ->
         ConfirmActionDialog(
             title = "কোম্পানি ক্রয় বাতিল করবেন?",
@@ -347,6 +459,85 @@ fun CompanyPurchaseScreen(
             onDismiss = { purchaseToCancel = null },
         )
     }
+}
+
+@Composable
+private fun EditPurchaseDialog(
+    purchase: CompanyPurchaseEntity,
+    onDismiss: () -> Unit,
+    onSave: (newDateKey: String, newQty: Int, newUnitPrice: Double, newPaid: Double, newNote: String) -> Unit,
+) {
+    var dateKey by remember { mutableStateOf(purchase.dateKey) }
+    var qtyText by remember { mutableStateOf(purchase.quantity.toString()) }
+    var unitPriceText by remember { mutableStateOf(BanglaFormat.formatDecimalPlain(purchase.unitBuyPrice)) }
+    var paidText by remember { mutableStateOf(BanglaFormat.formatDecimalPlain(purchase.paidAmount)) }
+    var noteText by remember { mutableStateOf(purchase.note) }
+
+    val qty = BanglaFormat.parseInt(qtyText)
+    val unitPrice = BanglaFormat.parseNumber(unitPriceText)
+    val paid = BanglaFormat.parseNumber(paidText)
+    val total = qty * unitPrice
+    val due = (total - paid).coerceAtLeast(0.0)
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("${purchase.categoryNameSnapshot} ক্রয় সংশোধন", fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                DateSelectorField("তারিখ", dateKey, onDateSelected = { dateKey = it })
+                OutlinedTextField(
+                    value = qtyText,
+                    onValueChange = { qtyText = it.filter { ch -> ch.isDigit() || ch in '০'..'৯' } },
+                    label = { Text("ডিমের পরিমাণ (পিস)") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = unitPriceText,
+                    onValueChange = { unitPriceText = it },
+                    label = { Text("প্রতি পিস ক্রয়মূল্য (৳)") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    modifier = Modifier.fillMaxWidth().testTag("edit_purchase_price_input"),
+                )
+                OutlinedTextField(
+                    value = paidText,
+                    onValueChange = { paidText = it },
+                    label = { Text("তৎক্ষণাৎ পরিশোধ (৳)") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = noteText,
+                    onValueChange = { noteText = it },
+                    label = { Text("মন্তব্য") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    shape = RoundedCornerShape(10.dp),
+                ) {
+                    Column(modifier = Modifier.padding(10.dp)) {
+                        LedgerSummaryRow("নতুন মোট ক্রয়", BanglaFormat.formatTaka(total), bold = true)
+                        LedgerSummaryRow("কোম্পানির বাকি", BanglaFormat.formatTaka(due))
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onSave(dateKey, qty, unitPrice, paid, noteText) },
+                enabled = qty > 0 && unitPrice > 0.0,
+                modifier = Modifier.testTag("save_edit_purchase_btn"),
+            ) { Text("আপডেট করুন") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("বাতিল") }
+        },
+    )
 }
 
 @Composable

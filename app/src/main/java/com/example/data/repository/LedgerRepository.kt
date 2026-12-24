@@ -38,6 +38,12 @@ data class SaleLineInput(
     val unitSellPrice: Double,
 )
 
+data class PurchaseLineInput(
+    val category: EggCategoryEntity,
+    val quantity: Int,
+    val unitBuyPrice: Double,
+)
+
 class LedgerRepository(
     private val context: Context,
     private val db: AppDatabase,
@@ -112,11 +118,19 @@ class LedgerRepository(
     }
 
     // --- Categories / Prices ---
-    suspend fun updateCategoryPrice(category: EggCategoryEntity, newPrice: Double, newLowThreshold: Int? = null) {
-        require(newPrice >= 0.0) { "মূল্য ঋণাত্মক হতে পারবে না।" }
+    suspend fun updateCategoryPrice(
+        category: EggCategoryEntity,
+        newSellPrice: Double,
+        newBuyPrice: Double? = null,
+        newLowThreshold: Int? = null,
+    ) {
+        require(newSellPrice >= 0.0) { "বিক্রয়মূল্য ঋণাত্মক হতে পারবে না।" }
+        val resolvedBuy = newBuyPrice ?: category.defaultBuyPrice
+        require(resolvedBuy >= 0.0) { "ক্রয়মূল্য ঋণাত্মক হতে পারবে না।" }
         db.withTransaction {
             val updated = category.copy(
-                defaultSellPrice = newPrice,
+                defaultSellPrice = newSellPrice,
+                defaultBuyPrice = resolvedBuy,
                 lowStockThreshold = newLowThreshold ?: category.lowStockThreshold,
             )
             dao.updateCategory(updated)
@@ -124,7 +138,7 @@ class LedgerRepository(
                 actionType = "PRICE_CHANGE",
                 entityType = "CATEGORY",
                 entityId = category.id,
-                summaryBn = "${category.nameBn} ডিমের বিক্রয়মূল্য ${BanglaFormat.formatUnitPrice(category.defaultSellPrice)} থেকে ${BanglaFormat.formatUnitPrice(newPrice)} করা হয়েছে",
+                summaryBn = "${category.nameBn} ডিম: ক্রয়মূল্য ${BanglaFormat.formatUnitPrice(resolvedBuy)}, বিক্রয়মূল্য ${BanglaFormat.formatUnitPrice(newSellPrice)}",
             )
         }
     }
@@ -397,6 +411,148 @@ class LedgerRepository(
                 "COMPANY_PURCHASE",
                 purchase.id,
                 "কোম্পানি ক্রয় (${purchase.txCode}): ${category.nameBn} ${BanglaFormat.formatInteger(quantity)} পিস, মোট ${BanglaFormat.formatTaka(total)}",
+            )
+        }
+    }
+
+    suspend fun addBulkCompanyPurchases(
+        companyName: String,
+        dateKey: String,
+        lines: List<PurchaseLineInput>,
+        paidNow: Double,
+        paymentMethod: String,
+        note: String,
+    ) {
+        val validLines = lines.filter { it.quantity > 0 }
+        require(validLines.isNotEmpty()) { "অন্তত একটি ডিমের পরিমাণ লিখুন।" }
+        validLines.forEach {
+            require(it.unitBuyPrice > 0.0) { "${it.category.nameBn} ডিমের ক্রয়মূল্য শূন্যের বেশি হতে হবে।" }
+        }
+        val grandTotal = validLines.sumOf { it.quantity * it.unitBuyPrice }
+        require(paidNow >= 0.0) { "পরিশোধের পরিমাণ ঋণাত্মক হতে পারবে না।" }
+        var remainingToAllocate = paidNow.coerceAtMost(grandTotal)
+        val cleanCompany = companyName.trim().ifBlank { "মূল সরবরাহকারী কোম্পানি" }
+        val now = System.currentTimeMillis()
+        val dateMillis = BanglaFormat.millisFromDateKey(dateKey)
+
+        db.withTransaction {
+            dao.upsertSetting(AppSettingEntity(SettingKeys.COMPANY_NAME, cleanCompany))
+            validLines.forEachIndexed { idx, line ->
+                val lineTotal = line.quantity * line.unitBuyPrice
+                val allocatedPaid = remainingToAllocate.coerceAtMost(lineTotal)
+                remainingToAllocate = (remainingToAllocate - allocatedPaid).coerceAtLeast(0.0)
+
+                val purchase = CompanyPurchaseEntity(
+                    id = "CP-${UUID.randomUUID()}",
+                    txCode = BanglaFormat.generateTxCode("CP", dateKey),
+                    companyName = cleanCompany,
+                    dateMillis = dateMillis,
+                    dateKey = dateKey,
+                    categoryId = line.category.id,
+                    categoryNameSnapshot = line.category.nameBn,
+                    sector = line.category.sector,
+                    quantity = line.quantity,
+                    unitBuyPrice = line.unitBuyPrice,
+                    totalAmount = lineTotal,
+                    paidAmount = allocatedPaid,
+                    note = note.trim(),
+                    isCancelled = false,
+                    createdAt = now + idx,
+                )
+                dao.insertCompanyPurchase(purchase)
+
+                // Keep category's latest editable buy price updated when edited inline
+                if (line.category.defaultBuyPrice != line.unitBuyPrice) {
+                    dao.updateCategory(line.category.copy(defaultBuyPrice = line.unitBuyPrice))
+                }
+
+                if (allocatedPaid > 0.0) {
+                    dao.insertCompanyPayment(
+                        CompanyPaymentEntity(
+                            id = "KP-${UUID.randomUUID()}",
+                            txCode = BanglaFormat.generateTxCode("KP", dateKey),
+                            linkedPurchaseId = purchase.id,
+                            linkedClientPaymentId = null,
+                            dateMillis = dateMillis,
+                            dateKey = dateKey,
+                            amount = allocatedPaid,
+                            method = paymentMethod,
+                            note = "${line.category.nameBn} ক্রয়ের সাথে পরিশোধ (${purchase.txCode})",
+                            isCancelled = false,
+                            createdAt = now + idx,
+                        )
+                    )
+                }
+            }
+            val totalEggs = validLines.sumOf { it.quantity }
+            logAudit(
+                "PURCHASE_BULK_ADD",
+                "COMPANY_PURCHASE",
+                dateKey,
+                "কোম্পানি ক্রয় (${BanglaFormat.formatInteger(validLines.size)} ক্যাটাগরি, ${BanglaFormat.formatInteger(totalEggs)} পিস): মোট ${BanglaFormat.formatTaka(grandTotal)}, পরিশোধ ${BanglaFormat.formatTaka(paidNow.coerceAtMost(grandTotal))}",
+            )
+        }
+    }
+
+    suspend fun updateCompanyPurchase(
+        purchase: CompanyPurchaseEntity,
+        newDateKey: String,
+        newQuantity: Int,
+        newUnitBuyPrice: Double,
+        newPaidAmount: Double,
+        newNote: String,
+    ) {
+        require(newQuantity > 0) { "ডিমের পরিমাণ শূন্যের বেশি হতে হবে।" }
+        require(newUnitBuyPrice > 0.0) { "ক্রয়মূল্য শূন্যের বেশি হতে হবে।" }
+        val newTotal = newQuantity * newUnitBuyPrice
+        require(newPaidAmount >= 0.0) { "পরিশোধের পরিমাণ ঋণাত্মক হতে পারবে না।" }
+        val safePaid = newPaidAmount.coerceAtMost(newTotal)
+        val dateMillis = BanglaFormat.millisFromDateKey(newDateKey)
+
+        db.withTransaction {
+            val updated = purchase.copy(
+                dateKey = newDateKey,
+                dateMillis = dateMillis,
+                quantity = newQuantity,
+                unitBuyPrice = newUnitBuyPrice,
+                totalAmount = newTotal,
+                paidAmount = safePaid,
+                note = newNote.trim(),
+            )
+            dao.updateCompanyPurchase(updated)
+
+            val linked = dao.getLinkedCompanyPayment(purchase.id)
+            if (linked != null && !linked.isCancelled) {
+                if (safePaid > 0.0) {
+                    dao.updateCompanyPayment(
+                        linked.copy(dateKey = newDateKey, dateMillis = dateMillis, amount = safePaid)
+                    )
+                } else {
+                    dao.updateCompanyPayment(linked.copy(isCancelled = true))
+                }
+            } else if (safePaid > 0.0) {
+                dao.insertCompanyPayment(
+                    CompanyPaymentEntity(
+                        id = "KP-${UUID.randomUUID()}",
+                        txCode = BanglaFormat.generateTxCode("KP", newDateKey),
+                        linkedPurchaseId = purchase.id,
+                        linkedClientPaymentId = null,
+                        dateMillis = dateMillis,
+                        dateKey = newDateKey,
+                        amount = safePaid,
+                        method = "CASH",
+                        note = "${purchase.categoryNameSnapshot} ক্রয়ের পরিশোধ (${purchase.txCode})",
+                        isCancelled = false,
+                        createdAt = System.currentTimeMillis(),
+                    )
+                )
+            }
+
+            logAudit(
+                "PURCHASE_EDIT",
+                "COMPANY_PURCHASE",
+                purchase.id,
+                "ক্রয় সংশোধন (${purchase.txCode}): ${purchase.categoryNameSnapshot} ${BanglaFormat.formatInteger(newQuantity)}×${BanglaFormat.formatUnitPrice(newUnitBuyPrice)} = ${BanglaFormat.formatTaka(newTotal)}",
             )
         }
     }
