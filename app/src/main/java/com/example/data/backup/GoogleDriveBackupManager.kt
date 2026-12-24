@@ -17,7 +17,9 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -35,6 +37,13 @@ data class GoogleUserInfo(
     val name: String,
 )
 
+class DriveApiException(
+    val httpCode: Int,
+    override val message: String,
+) : IOException(message) {
+    val isUnauthorized: Boolean get() = httpCode == 401
+}
+
 sealed class AuthFlowOutcome {
     data class Authorized(val accessToken: String) : AuthFlowOutcome()
     data class NeedsConsent(val result: AuthorizationResult) : AuthFlowOutcome()
@@ -42,17 +51,18 @@ sealed class AuthFlowOutcome {
 }
 
 /**
- * Real Google Drive REST v3 Backup & Restore manager using official Google Identity
- * AuthorizationClient (appDataFolder scope so backups persist safely even after app
- * uninstall or switching Android phones).
+ * Real Google Drive REST v3 Backup, Restore & Client Statement Upload manager using official
+ * Google Identity AuthorizationClient:
+ * - Full database backups go to appDataFolder (private, survives uninstall/phone change).
+ * - Client statement PDF/CSV exports go to a visible "ডিম ব্যবসার হিসাব" folder in My Drive.
  */
 class GoogleDriveBackupManager(context: Context) {
     private val appContext = context.applicationContext
 
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
-        .writeTimeout(30, TimeUnit.SECONDS)
+        .readTimeout(35, TimeUnit.SECONDS)
+        .writeTimeout(35, TimeUnit.SECONDS)
         .build()
 
     private val driveScopes = listOf(
@@ -71,6 +81,7 @@ class GoogleDriveBackupManager(context: Context) {
         private const val DRIVE_UPLOAD_BASE = "https://www.googleapis.com/upload/drive/v3"
         private const val USERINFO_URL = "https://www.googleapis.com/oauth2/v3/userinfo"
         private const val BACKUP_PREFIX = "dim_hisab_backup_"
+        const val VISIBLE_FOLDER_NAME = "ডিম ব্যবসার হিসাব"
     }
 
     /** Calls AuthorizationClient to obtain an access token or return a consent PendingIntent. */
@@ -86,7 +97,11 @@ class GoogleDriveBackupManager(context: Context) {
                     .addOnFailureListener { if (cont.isActive) cont.resumeWithException(it) }
             }
             if (result.hasResolution()) {
-                AuthFlowOutcome.NeedsConsent(result)
+                if (result.pendingIntent != null) {
+                    AuthFlowOutcome.NeedsConsent(result)
+                } else {
+                    AuthFlowOutcome.Failed("Google অনুমোদন স্ক্রিন খোলা যায়নি। আবার চেষ্টা করুন।")
+                }
             } else {
                 val token = result.accessToken
                 if (!token.isNullOrBlank()) {
@@ -96,9 +111,7 @@ class GoogleDriveBackupManager(context: Context) {
                 }
             }
         } catch (e: Exception) {
-            AuthFlowOutcome.Failed(
-                "Google Account সংযোগ ব্যর্থ হয়েছে: ${e.localizedMessage ?: "পুনরায় চেষ্টা করুন"}"
-            )
+            AuthFlowOutcome.Failed(mapGoogleAuthError(e))
         }
     }
 
@@ -121,6 +134,7 @@ class GoogleDriveBackupManager(context: Context) {
     }
 
     fun extractTokenFromIntent(intent: Intent?): Result<String> = runCatching {
+        require(intent != null) { "অনুমোদন ফলাফল পাওয়া যায়নি।" }
         val result = Identity.getAuthorizationClient(appContext)
             .getAuthorizationResultFromIntent(intent)
         val token = result.accessToken
@@ -144,8 +158,10 @@ class GoogleDriveBackupManager(context: Context) {
                 .get()
                 .build()
             httpClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) throw IOException("User info HTTP ${resp.code}")
                 val body = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    throw DriveApiException(resp.code, friendlyHttpError(resp.code, body, "অ্যাকাউন্ট তথ্য লোড ব্যর্থ"))
+                }
                 val json = JSONObject(body)
                 GoogleUserInfo(
                     email = json.optString("email"),
@@ -162,55 +178,138 @@ class GoogleDriveBackupManager(context: Context) {
         jsonContent: String,
         description: String,
     ): Result<DriveBackupFile> = withContext(Dispatchers.IO) {
+        uploadMultipart(
+            accessToken = accessToken,
+            fileName = fileName,
+            mimeType = "application/json",
+            contentBytes = jsonContent.toByteArray(Charsets.UTF_8),
+            parentId = "appDataFolder",
+            description = description,
+            errorPrefix = "Google Drive ব্যাকআপ আপলোড ব্যর্থ",
+        )
+    }
+
+    /**
+     * Uploads a user-visible file (e.g., Client Statement PDF or CSV) inside a dedicated
+     * "ডিম ব্যবসার হিসাব" folder in the user's Google Drive using the drive.file scope.
+     */
+    suspend fun uploadVisibleStatement(
+        accessToken: String,
+        fileName: String,
+        mimeType: String,
+        contentBytes: ByteArray,
+        description: String,
+        folderName: String = VISIBLE_FOLDER_NAME,
+    ): Result<DriveBackupFile> = withContext(Dispatchers.IO) {
         runCatching {
-            val boundary = "dim_hisab_boundary_${System.currentTimeMillis()}"
-            val metadata = JSONObject().apply {
-                put("name", fileName)
-                put("parents", JSONArray().put("appDataFolder"))
-                put("mimeType", "application/json")
-                put("description", description)
-            }.toString()
+            val folderId = getOrCreateVisibleFolder(accessToken, folderName)
+            uploadMultipart(
+                accessToken = accessToken,
+                fileName = fileName,
+                mimeType = mimeType,
+                contentBytes = contentBytes,
+                parentId = folderId,
+                description = description,
+                errorPrefix = "ক্লায়েন্ট হিসাব Google Drive-এ আপলোড ব্যর্থ",
+            ).getOrThrow()
+        }
+    }
 
-            val multipartBody = buildString {
-                append("--$boundary\r\n")
-                append("Content-Type: application/json; charset=UTF-8\r\n\r\n")
-                append(metadata)
-                append("\r\n--$boundary\r\n")
-                append("Content-Type: application/json; charset=UTF-8\r\n\r\n")
-                append(jsonContent)
-                append("\r\n--$boundary--")
-            }.toRequestBody("multipart/related; boundary=$boundary".toMediaType())
-
-            val req = Request.Builder()
-                .url("$DRIVE_UPLOAD_BASE/files?uploadType=multipart&fields=id,name,createdTime,size,description")
-                .header("Authorization", "Bearer $accessToken")
-                .post(multipartBody)
-                .build()
-
-            httpClient.newCall(req).execute().use { resp ->
-                val body = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) {
-                    throw IOException("Google Drive আপলোড ব্যর্থ (HTTP ${resp.code}): $body")
-                }
-                val json = JSONObject(body)
-                DriveBackupFile(
-                    id = json.getString("id"),
-                    name = json.optString("name", fileName),
-                    createdTime = json.optString("createdTime"),
-                    sizeBytes = json.optString("size").toLongOrNull() ?: jsonContent.toByteArray().size.toLong(),
-                    description = json.optString("description", description),
-                )
+    private fun getOrCreateVisibleFolder(accessToken: String, folderName: String): String {
+        val escapedName = folderName.replace("'", "\\'")
+        val query = "mimeType = 'application/vnd.google-apps.folder' and name = '$escapedName' and trashed = false"
+        val encodedQuery = URLEncoder.encode(query, "UTF-8")
+        val listReq = Request.Builder()
+            .url("$DRIVE_API_BASE/files?spaces=drive&q=$encodedQuery&fields=files(id,name)&pageSize=5")
+            .header("Authorization", "Bearer $accessToken")
+            .get()
+            .build()
+        httpClient.newCall(listReq).execute().use { resp ->
+            val body = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) {
+                throw DriveApiException(resp.code, friendlyHttpError(resp.code, body, "Drive ফোল্ডার খুঁজতে সমস্যা"))
             }
+            val files = JSONObject(body).optJSONArray("files") ?: JSONArray()
+            if (files.length() > 0) {
+                return files.getJSONObject(0).getString("id")
+            }
+        }
+
+        val createMeta = JSONObject().apply {
+            put("name", folderName)
+            put("mimeType", "application/vnd.google-apps.folder")
+        }.toString()
+        val createReq = Request.Builder()
+            .url("$DRIVE_API_BASE/files?fields=id")
+            .header("Authorization", "Bearer $accessToken")
+            .post(createMeta.toRequestBody("application/json; charset=UTF-8".toMediaType()))
+            .build()
+        httpClient.newCall(createReq).execute().use { resp ->
+            val body = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) {
+                throw DriveApiException(resp.code, friendlyHttpError(resp.code, body, "Drive ফোল্ডার তৈরি ব্যর্থ"))
+            }
+            return JSONObject(body).getString("id")
+        }
+    }
+
+    private fun uploadMultipart(
+        accessToken: String,
+        fileName: String,
+        mimeType: String,
+        contentBytes: ByteArray,
+        parentId: String,
+        description: String,
+        errorPrefix: String,
+    ): Result<DriveBackupFile> = runCatching {
+        val boundary = "dim_hisab_boundary_${System.currentTimeMillis()}"
+        val metadata = JSONObject().apply {
+            put("name", fileName)
+            put("parents", JSONArray().put(parentId))
+            put("mimeType", mimeType)
+            put("description", description)
+        }.toString()
+
+        val bodyStream = ByteArrayOutputStream()
+        bodyStream.write("--$boundary\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n".toByteArray(Charsets.UTF_8))
+        bodyStream.write(metadata.toByteArray(Charsets.UTF_8))
+        bodyStream.write("\r\n--$boundary\r\nContent-Type: $mimeType\r\n\r\n".toByteArray(Charsets.UTF_8))
+        bodyStream.write(contentBytes)
+        bodyStream.write("\r\n--$boundary--".toByteArray(Charsets.UTF_8))
+
+        val multipartBody = bodyStream.toByteArray()
+            .toRequestBody("multipart/related; boundary=$boundary".toMediaType())
+
+        val req = Request.Builder()
+            .url("$DRIVE_UPLOAD_BASE/files?uploadType=multipart&fields=id,name,createdTime,size,description")
+            .header("Authorization", "Bearer $accessToken")
+            .post(multipartBody)
+            .build()
+
+        httpClient.newCall(req).execute().use { resp ->
+            val body = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) {
+                throw DriveApiException(resp.code, friendlyHttpError(resp.code, body, errorPrefix))
+            }
+            val json = JSONObject(body)
+            DriveBackupFile(
+                id = json.getString("id"),
+                name = json.optString("name", fileName),
+                createdTime = json.optString("createdTime"),
+                sizeBytes = json.optString("size").toLongOrNull() ?: contentBytes.size.toLong(),
+                description = json.optString("description", description),
+            )
         }
     }
 
     /** Lists all backups stored in the user's Google Drive appDataFolder. */
     suspend fun listBackups(accessToken: String): Result<List<DriveBackupFile>> = withContext(Dispatchers.IO) {
         runCatching {
+            val query = URLEncoder.encode("trashed = false and name contains '$BACKUP_PREFIX'", "UTF-8")
             val url = "$DRIVE_API_BASE/files" +
                 "?spaces=appDataFolder" +
-                "&q=trashed%20%3D%20false%20and%20name%20contains%20%27$BACKUP_PREFIX%27" +
-                "&fields=files(id,name,createdTime,size,description)" +
+                "&q=$query" +
+                "&fields=files(id,name,createdTime,modifiedTime,size,description)" +
                 "&orderBy=createdTime%20desc" +
                 "&pageSize=50"
             val req = Request.Builder()
@@ -222,7 +321,7 @@ class GoogleDriveBackupManager(context: Context) {
             httpClient.newCall(req).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
-                    throw IOException("ব্যাকআপ তালিকা লোড ব্যর্থ (HTTP ${resp.code})")
+                    throw DriveApiException(resp.code, friendlyHttpError(resp.code, body, "ব্যাকআপ তালিকা লোড ব্যর্থ"))
                 }
                 val json = JSONObject(body)
                 val files = json.optJSONArray("files") ?: JSONArray()
@@ -233,7 +332,7 @@ class GoogleDriveBackupManager(context: Context) {
                             DriveBackupFile(
                                 id = f.getString("id"),
                                 name = f.optString("name"),
-                                createdTime = f.optString("createdTime"),
+                                createdTime = f.optString("createdTime").ifBlank { f.optString("modifiedTime") },
                                 sizeBytes = f.optString("size").toLongOrNull() ?: 0L,
                                 description = f.optString("description"),
                             )
@@ -255,7 +354,7 @@ class GoogleDriveBackupManager(context: Context) {
             httpClient.newCall(req).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
-                    throw IOException("Google Drive থেকে ডাউনলোড ব্যর্থ (HTTP ${resp.code})")
+                    throw DriveApiException(resp.code, friendlyHttpError(resp.code, body, "Google Drive থেকে ডাউনলোড ব্যর্থ"))
                 }
                 body
             }
@@ -270,10 +369,39 @@ class GoogleDriveBackupManager(context: Context) {
                 .delete()
                 .build()
             httpClient.newCall(req).execute().use { resp ->
+                val body = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful && resp.code != 204) {
-                    throw IOException("ব্যাকআপ মুছতে সমস্যা (HTTP ${resp.code})")
+                    throw DriveApiException(resp.code, friendlyHttpError(resp.code, body, "ব্যাকআপ মুছতে সমস্যা"))
                 }
             }
+        }
+    }
+
+    private fun friendlyHttpError(code: Int, rawBody: String, prefix: String): String {
+        return when {
+            code == 401 -> "$prefix: Google লগইন মেয়াদ শেষ হয়েছে, আবার সংযোগ করা হচ্ছে।"
+            code == 403 && rawBody.contains("accessNotConfigured", ignoreCase = true) ->
+                "$prefix: Google Cloud-এ Drive API চালু নেই (403)।"
+            code == 403 && rawBody.contains("storageQuotaExceeded", ignoreCase = true) ->
+                "$prefix: আপনার Google Drive-এর জায়গা পূর্ণ হয়ে গেছে।"
+            code == 403 -> "$prefix: অনুমতি পাওয়া যায়নি (HTTP 403)।"
+            code == 404 -> "$prefix: ফাইলটি Google Drive-এ পাওয়া যায়নি (HTTP 404)।"
+            else -> "$prefix (HTTP $code)"
+        }
+    }
+
+    private fun mapGoogleAuthError(e: Exception): String {
+        val raw = e.localizedMessage.orEmpty()
+        return when {
+            raw.contains("10:", ignoreCase = true) || raw.contains("DEVELOPER_ERROR", ignoreCase = true) ->
+                "Google Sign-In কনফিগারেশন ত্রুটি (SHA-1/OAuth ক্লায়েন্ট মেলেনি)।"
+            raw.contains("12500") || raw.contains("SIGN_IN_FAILED") ->
+                "Google Account সংযোগ ব্যর্থ হয়েছে। ইন্টারনেট ও Play Services যাচাই করুন।"
+            raw.contains("12501") || raw.contains("canceled", ignoreCase = true) ->
+                "Google Account অনুমোদন বাতিল করা হয়েছে।"
+            raw.contains("7:") || raw.contains("NETWORK", ignoreCase = true) ->
+                "ইন্টারনেট সংযোগ নেই। নেট চালু করে আবার চেষ্টা করুন।"
+            else -> "Google Account সংযোগ ব্যর্থ: ${raw.ifBlank { "আবার চেষ্টা করুন" }}"
         }
     }
 }

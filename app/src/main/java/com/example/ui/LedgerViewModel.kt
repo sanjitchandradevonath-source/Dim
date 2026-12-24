@@ -8,6 +8,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.backup.AuthFlowOutcome
 import com.example.data.backup.BackupSerializer
+import com.example.data.backup.DriveApiException
 import com.example.data.backup.DriveBackupFile
 import com.example.data.backup.GoogleDriveBackupManager
 import com.example.data.backup.GoogleUserInfo
@@ -22,6 +23,7 @@ import com.example.data.local.ExpenseEntity
 import com.example.data.local.SaleEntity
 import com.example.data.local.SettingKeys
 import com.example.data.local.StockAdjustmentEntity
+import com.example.data.model.ClientSummary
 import com.example.data.model.ComputedLedgerState
 import com.example.data.repository.LedgerRepository
 import com.example.data.repository.PurchaseLineInput
@@ -86,13 +88,14 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
     private val _snackbarEvents = MutableSharedFlow<String>(extraBufferCapacity = 10)
     val snackbarEvents: SharedFlow<String> = _snackbarEvents.asSharedFlow()
 
-    private val _pendingConsentIntent = MutableSharedFlow<com.google.android.gms.auth.api.identity.AuthorizationResult>(extraBufferCapacity = 1)
+    private val _pendingConsentIntent = MutableSharedFlow<com.google.android.gms.auth.api.identity.AuthorizationResult>(extraBufferCapacity = 4)
     val pendingConsentIntent: SharedFlow<com.google.android.gms.auth.api.identity.AuthorizationResult> = _pendingConsentIntent.asSharedFlow()
 
     private var pendingDriveActionAfterAuth: (() -> Unit)? = null
 
     init {
         viewModelScope.launch {
+            restoreSavedDriveSessionSilently()
             runDailyAutoBackupCheck()
         }
     }
@@ -455,13 +458,32 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    // --- Google Drive Backup & Restore ---
+    // --- Google Drive Backup, Restore & Client Statement Upload ---
+    private suspend fun restoreSavedDriveSessionSilently() {
+        try {
+            val raw = repository.rawLedgerFlow.first()
+            if (raw.driveAccountEmail.isNotBlank()) {
+                _driveState.update {
+                    it.copy(
+                        userInfo = GoogleUserInfo(email = raw.driveAccountEmail, name = raw.driveAccountName),
+                    )
+                }
+            }
+            val silentToken = driveManager.trySilentToken()
+            if (!silentToken.isNullOrBlank()) {
+                onDriveAuthorized(silentToken, notifyMessage = false)
+            }
+        } catch (_: Exception) {
+            // Silent check never interrupts startup
+        }
+    }
+
     fun connectGoogleDrive(activity: Activity, afterAuth: (() -> Unit)? = null) {
         pendingDriveActionAfterAuth = afterAuth
         _driveState.update { it.copy(isBusy = true, errorMessage = null, statusMessage = "Google Account-এর সাথে সংযোগ হচ্ছে...") }
         viewModelScope.launch {
             when (val outcome = driveManager.requestAuthorization(activity)) {
-                is AuthFlowOutcome.Authorized -> onDriveAuthorized(outcome.accessToken)
+                is AuthFlowOutcome.Authorized -> onDriveAuthorized(outcome.accessToken, notifyMessage = true)
                 is AuthFlowOutcome.NeedsConsent -> {
                     _driveState.update { it.copy(isBusy = false, statusMessage = "অনুমোদন স্ক্রিনে সম্মতি দিন...") }
                     _pendingConsentIntent.tryEmit(outcome.result)
@@ -469,30 +491,45 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
                 is AuthFlowOutcome.Failed -> {
                     pendingDriveActionAfterAuth = null
                     _driveState.update { it.copy(isBusy = false, errorMessage = outcome.messageBn, statusMessage = null) }
+                    postMessage(outcome.messageBn)
                 }
             }
         }
     }
 
-    fun handleDriveConsentResult(data: Intent?) {
+    fun handleDriveConsentUnavailable() {
+        pendingDriveActionAfterAuth = null
+        val msg = "Google অনুমোদন স্ক্রিন খোলা যায়নি। আবার চেষ্টা করুন।"
+        _driveState.update { it.copy(isBusy = false, errorMessage = msg, statusMessage = null) }
+        postMessage(msg)
+    }
+
+    fun handleDriveConsentResult(resultCode: Int, data: Intent?) {
+        if (resultCode != Activity.RESULT_OK) {
+            pendingDriveActionAfterAuth = null
+            val msg = "Google Account অনুমোদন বাতিল করা হয়েছে।"
+            _driveState.update { it.copy(isBusy = false, errorMessage = msg, statusMessage = null) }
+            postMessage(msg)
+            return
+        }
         val result = driveManager.extractTokenFromIntent(data)
         result.onSuccess { token ->
-            viewModelScope.launch { onDriveAuthorized(token) }
+            viewModelScope.launch { onDriveAuthorized(token, notifyMessage = true) }
         }.onFailure { err ->
             pendingDriveActionAfterAuth = null
-            _driveState.update {
-                it.copy(
-                    isBusy = false,
-                    errorMessage = "Google Drive অনুমোদন সম্পন্ন হয়নি: ${err.message}",
-                    statusMessage = null,
-                )
-            }
+            val msg = "Google Drive অনুমোদন সম্পন্ন হয়নি: ${err.message}"
+            _driveState.update { it.copy(isBusy = false, errorMessage = msg, statusMessage = null) }
+            postMessage(msg)
         }
     }
 
-    private suspend fun onDriveAuthorized(token: String) {
+    private suspend fun onDriveAuthorized(token: String, notifyMessage: Boolean) {
         val userInfo = driveManager.fetchUserInfo(token).getOrNull()
+        if (userInfo != null && userInfo.email.isNotBlank()) {
+            repository.saveDriveAccountInfo(userInfo.email, userInfo.name)
+        }
         val backupsResult = driveManager.listBackups(token)
+        val listError = backupsResult.exceptionOrNull()?.message
         _driveState.update {
             it.copy(
                 isConnected = true,
@@ -500,13 +537,42 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
                 accessToken = token,
                 userInfo = userInfo ?: it.userInfo,
                 backups = backupsResult.getOrDefault(it.backups),
-                statusMessage = "Google Drive সফলভাবে সংযুক্ত হয়েছে",
-                errorMessage = backupsResult.exceptionOrNull()?.message,
+                statusMessage = if (listError == null) "Google Drive সফলভাবে সংযুক্ত হয়েছে" else null,
+                errorMessage = listError,
             )
+        }
+        if (notifyMessage && listError == null) {
+            postMessage("Google Drive সংযুক্ত হয়েছে")
         }
         val followUp = pendingDriveActionAfterAuth
         pendingDriveActionAfterAuth = null
         followUp?.invoke()
+    }
+
+    /** Executes a Drive API block with automatic one-shot HTTP 401 token refresh & retry. */
+    private suspend fun <T> executeWithTokenRefresh(
+        activity: Activity,
+        retryAfterInteractiveAuth: () -> Unit,
+        block: suspend (String) -> Result<T>,
+    ): Result<T>? {
+        val currentToken = _driveState.value.accessToken
+        if (currentToken.isNullOrBlank()) {
+            connectGoogleDrive(activity, retryAfterInteractiveAuth)
+            return null
+        }
+        val firstAttempt = block(currentToken)
+        val err = firstAttempt.exceptionOrNull()
+        if (err is DriveApiException && err.isUnauthorized) {
+            driveManager.clearCachedToken(currentToken)
+            val refreshed = driveManager.trySilentToken()
+            if (!refreshed.isNullOrBlank()) {
+                _driveState.update { it.copy(accessToken = refreshed, isConnected = true) }
+                return block(refreshed)
+            }
+            connectGoogleDrive(activity, retryAfterInteractiveAuth)
+            return null
+        }
+        return firstAttempt
     }
 
     fun disconnectGoogleDrive() {
@@ -515,20 +581,29 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
             if (!token.isNullOrBlank()) {
                 driveManager.clearCachedToken(token)
             }
+            repository.clearDriveAccountInfo()
             _driveState.value = DriveUiState(statusMessage = "Google Account সংযোগ বিচ্ছিন্ন করা হয়েছে")
+            postMessage("Google Account বিচ্ছিন্ন করা হয়েছে")
         }
     }
 
     fun refreshDriveBackups(activity: Activity) {
-        val token = _driveState.value.accessToken
-        if (token.isNullOrBlank()) {
-            connectGoogleDrive(activity) { refreshDriveBackups(activity) }
-            return
-        }
         viewModelScope.launch {
             _driveState.update { it.copy(isBusy = true, errorMessage = null) }
-            driveManager.listBackups(token).onSuccess { list ->
-                _driveState.update { it.copy(isBusy = false, backups = list, statusMessage = "${BanglaFormat.formatInteger(list.size)}টি ব্যাকআপ পাওয়া গেছে") }
+            val result = executeWithTokenRefresh(
+                activity = activity,
+                retryAfterInteractiveAuth = { refreshDriveBackups(activity) },
+            ) { token -> driveManager.listBackups(token) } ?: return@launch
+
+            result.onSuccess { list ->
+                _driveState.update {
+                    it.copy(
+                        isBusy = false,
+                        backups = list,
+                        statusMessage = "${BanglaFormat.formatInteger(list.size)}টি ব্যাকআপ পাওয়া গেছে",
+                        errorMessage = null,
+                    )
+                }
             }.onFailure { e ->
                 _driveState.update { it.copy(isBusy = false, errorMessage = e.message) }
             }
@@ -536,11 +611,6 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun backupNowToGoogleDrive(activity: Activity) {
-        val token = _driveState.value.accessToken
-        if (token.isNullOrBlank()) {
-            connectGoogleDrive(activity) { backupNowToGoogleDrive(activity) }
-            return
-        }
         viewModelScope.launch {
             _driveState.update { it.copy(isBusy = true, errorMessage = null, statusMessage = "Google Drive-এ ব্যাকআপ আপলোড হচ্ছে...") }
             try {
@@ -552,12 +622,21 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
                 val fileName = "dim_hisab_backup_${BanglaFormat.dateKeyFromMillis(now)}_${now % 100000}.json"
                 val desc = "Records:$recordCount|SHA:${checksum.take(12)}"
 
-                val uploadRes = driveManager.uploadBackup(token, fileName, json, desc)
+                val uploadRes = executeWithTokenRefresh(
+                    activity = activity,
+                    retryAfterInteractiveAuth = { backupNowToGoogleDrive(activity) },
+                ) { token -> driveManager.uploadBackup(token, fileName, json, desc) } ?: return@launch
+
                 val uploaded = uploadRes.getOrThrow()
                 repository.recordDriveBackupSuccess(uploaded.name, now)
                 repository.createInternalBackupSnapshot("INTERNAL_MANUAL")
 
-                val refreshed = driveManager.listBackups(token).getOrDefault(listOf(uploaded) + _driveState.value.backups)
+                val activeToken = _driveState.value.accessToken
+                val refreshed = if (!activeToken.isNullOrBlank()) {
+                    driveManager.listBackups(activeToken).getOrDefault(listOf(uploaded) + _driveState.value.backups)
+                } else {
+                    listOf(uploaded) + _driveState.value.backups
+                }
                 _driveState.update {
                     it.copy(
                         isBusy = false,
@@ -568,28 +647,64 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 postMessage("Google Drive-এ ব্যাকআপ সফলভাবে সংরক্ষিত হয়েছে!")
             } catch (e: Exception) {
+                val msg = e.message ?: "Google Drive ব্যাকআপ ব্যর্থ হয়েছে।"
                 _driveState.update {
-                    it.copy(
-                        isBusy = false,
-                        errorMessage = e.message ?: "Google Drive ব্যাকআপ ব্যর্থ হয়েছে।",
-                        statusMessage = null,
-                    )
+                    it.copy(isBusy = false, errorMessage = msg, statusMessage = null)
                 }
-                postMessage("Google Drive ব্যাকআপ ব্যর্থ হয়েছে")
+                postMessage(msg)
+            }
+        }
+    }
+
+    /** Uploads a client's Bengali PDF statement directly into the user's Google Drive folder. */
+    fun uploadClientStatementToDrive(
+        activity: Activity,
+        summary: ClientSummary,
+        pdfFile: File,
+        periodLabel: String,
+    ) {
+        viewModelScope.launch {
+            _driveState.update { it.copy(isBusy = true, errorMessage = null, statusMessage = "${summary.client.name}-এর হিসাব Google Drive-এ আপলোড হচ্ছে...") }
+            try {
+                val bytes = withContext(Dispatchers.IO) { pdfFile.readBytes() }
+                val desc = "ক্লায়েন্ট: ${summary.client.name} | $periodLabel"
+                val uploadRes = executeWithTokenRefresh(
+                    activity = activity,
+                    retryAfterInteractiveAuth = { uploadClientStatementToDrive(activity, summary, pdfFile, periodLabel) },
+                ) { token ->
+                    driveManager.uploadVisibleStatement(
+                        accessToken = token,
+                        fileName = pdfFile.name,
+                        mimeType = "application/pdf",
+                        contentBytes = bytes,
+                        description = desc,
+                    )
+                } ?: return@launch
+
+                val uploaded = uploadRes.getOrThrow()
+                val msg = "${summary.client.name}-এর হিসাব Google Drive/${GoogleDriveBackupManager.VISIBLE_FOLDER_NAME} ফোল্ডারে সেভ হয়েছে!"
+                _driveState.update {
+                    it.copy(isBusy = false, statusMessage = "${uploaded.name} আপলোড সম্পন্ন", errorMessage = null)
+                }
+                postMessage(msg)
+            } catch (e: Exception) {
+                val msg = e.message ?: "ক্লায়েন্ট হিসাব Google Drive-এ আপলোড ব্যর্থ হয়েছে।"
+                _driveState.update { it.copy(isBusy = false, errorMessage = msg, statusMessage = null) }
+                postMessage(msg)
             }
         }
     }
 
     fun restoreFromGoogleDrive(activity: Activity, file: DriveBackupFile) {
-        val token = _driveState.value.accessToken
-        if (token.isNullOrBlank()) {
-            connectGoogleDrive(activity) { restoreFromGoogleDrive(activity, file) }
-            return
-        }
         viewModelScope.launch {
             _driveState.update { it.copy(isBusy = true, errorMessage = null, statusMessage = "Google Drive থেকে ডাউনলোড ও যাচাই হচ্ছে...") }
             try {
-                val json = driveManager.downloadBackup(token, file.id).getOrThrow()
+                val downloadRes = executeWithTokenRefresh(
+                    activity = activity,
+                    retryAfterInteractiveAuth = { restoreFromGoogleDrive(activity, file) },
+                ) { token -> driveManager.downloadBackup(token, file.id) } ?: return@launch
+
+                val json = downloadRes.getOrThrow()
                 val parsed = BackupSerializer.parseAndVerify(json).getOrThrow()
                 repository.restoreFromVerifiedBackup(parsed, "Google Drive: ${file.name}")
                 _driveState.update {
@@ -601,18 +716,22 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 postMessage("Google Drive থেকে সব হিসাব রিস্টোর হয়েছে!")
             } catch (e: Exception) {
-                _driveState.update {
-                    it.copy(isBusy = false, errorMessage = "রিস্টোর ব্যর্থ: ${e.message}", statusMessage = null)
-                }
+                val msg = "রিস্টোর ব্যর্থ: ${e.message}"
+                _driveState.update { it.copy(isBusy = false, errorMessage = msg, statusMessage = null) }
+                postMessage(msg)
             }
         }
     }
 
     fun deleteDriveBackup(activity: Activity, file: DriveBackupFile) {
-        val token = _driveState.value.accessToken ?: return
         viewModelScope.launch {
-            _driveState.update { it.copy(isBusy = true) }
-            driveManager.deleteBackup(token, file.id).onSuccess {
+            _driveState.update { it.copy(isBusy = true, errorMessage = null) }
+            val result = executeWithTokenRefresh(
+                activity = activity,
+                retryAfterInteractiveAuth = { deleteDriveBackup(activity, file) },
+            ) { token -> driveManager.deleteBackup(token, file.id) } ?: return@launch
+
+            result.onSuccess {
                 val updated = _driveState.value.backups.filterNot { it.id == file.id }
                 _driveState.update { it.copy(isBusy = false, backups = updated, statusMessage = "Drive ব্যাকআপ মুছে ফেলা হয়েছে") }
             }.onFailure { e ->

@@ -59,6 +59,8 @@ object SettingKeys {
     const val LAST_BACKUP_FILE = "last_backup_file"
     const val ALLOW_OVERSELL_WARNING = "allow_oversell_warning"
     const val AUTO_FORWARD_TO_COMPANY = "auto_forward_client_pay_to_company"
+    const val DRIVE_ACCOUNT_EMAIL = "drive_account_email"
+    const val DRIVE_ACCOUNT_NAME = "drive_account_name"
 }
 
 @Entity(tableName = "egg_categories")

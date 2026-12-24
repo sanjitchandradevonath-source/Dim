@@ -16,12 +16,16 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.PictureAsPdf
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.TableChart
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
@@ -71,6 +75,37 @@ fun ReportsScreen(
     var customEnd by remember { mutableStateOf(BanglaFormat.todayKey()) }
     var selectedClientFilterId by remember { mutableStateOf<String?>(null) }
     var clientExpanded by remember { mutableStateOf(false) }
+    var pendingSaveFile by remember { mutableStateOf<java.io.File?>(null) }
+
+    val savePdfLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/pdf")
+    ) { uri ->
+        val src = pendingSaveFile
+        pendingSaveFile = null
+        if (uri != null && src != null) {
+            try {
+                ReportExporter.copyFileToUri(context, src, uri)
+                onMessage("PDF রিপোর্ট সফলভাবে সেভ হয়েছে!")
+            } catch (e: Exception) {
+                onMessage("PDF সেভ ব্যর্থ: ${e.message}")
+            }
+        }
+    }
+
+    val saveCsvLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("text/csv")
+    ) { uri ->
+        val src = pendingSaveFile
+        pendingSaveFile = null
+        if (uri != null && src != null) {
+            try {
+                ReportExporter.copyFileToUri(context, src, uri)
+                onMessage("Excel (CSV) রিপোর্ট সেভ হয়েছে!")
+            } catch (e: Exception) {
+                onMessage("CSV সেভ ব্যর্থ: ${e.message}")
+            }
+        }
+    }
 
     val todayKey = BanglaFormat.todayKey()
     val (startKey, endKey, titleBn) = remember(preset, customStart, customEnd, todayKey) {
@@ -174,14 +209,21 @@ fun ReportsScreen(
                         }
                     }
 
-                    // PDF & Excel Export Buttons
+                    // PDF & Excel Download + Share Buttons
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Button(
                             onClick = {
                                 try {
                                     val pdfFile = ReportExporter.generatePdfFile(context, state.raw.businessName, report)
-                                    ReportExporter.shareFile(context, pdfFile, "application/pdf", "PDF রিপোর্ট শেয়ার/সংরক্ষণ করুন")
-                                    onMessage("PDF রিপোর্ট তৈরি হয়েছে")
+                                    val savedPath = ReportExporter.saveToDownloadsIfSupported(
+                                        context, pdfFile, pdfFile.name, "application/pdf"
+                                    )
+                                    if (savedPath != null) {
+                                        onMessage("PDF ডাউনলোড সম্পন্ন: $savedPath")
+                                    } else {
+                                        pendingSaveFile = pdfFile
+                                        savePdfLauncher.launch(pdfFile.name)
+                                    }
                                 } catch (e: Exception) {
                                     onMessage("PDF তৈরি ব্যর্থ: ${e.message}")
                                 }
@@ -190,14 +232,21 @@ fun ReportsScreen(
                         ) {
                             Icon(Icons.Rounded.PictureAsPdf, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("PDF এক্সপোর্ট")
+                            Text("PDF ডাউনলোড", maxLines = 1)
                         }
                         FilledTonalButton(
                             onClick = {
                                 try {
                                     val csvFile = ReportExporter.writeCsvCacheFile(context, report, state.raw.businessName)
-                                    ReportExporter.shareFile(context, csvFile, "text/csv", "Excel (CSV) রিপোর্ট শেয়ার/সংরক্ষণ করুন")
-                                    onMessage("Excel (CSV) রিপোর্ট তৈরি হয়েছে")
+                                    val savedPath = ReportExporter.saveToDownloadsIfSupported(
+                                        context, csvFile, csvFile.name, "text/csv"
+                                    )
+                                    if (savedPath != null) {
+                                        onMessage("Excel ডাউনলোড সম্পন্ন: $savedPath")
+                                    } else {
+                                        pendingSaveFile = csvFile
+                                        saveCsvLauncher.launch(csvFile.name)
+                                    }
                                 } catch (e: Exception) {
                                     onMessage("Excel এক্সপোর্ট ব্যর্থ: ${e.message}")
                                 }
@@ -206,8 +255,23 @@ fun ReportsScreen(
                         ) {
                             Icon(Icons.Rounded.TableChart, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Excel (CSV)")
+                            Text("Excel (CSV)", maxLines = 1)
                         }
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            try {
+                                val pdfFile = ReportExporter.generatePdfFile(context, state.raw.businessName, report)
+                                ReportExporter.shareFile(context, pdfFile, "application/pdf", "PDF রিপোর্ট শেয়ার করুন")
+                            } catch (e: Exception) {
+                                onMessage("PDF শেয়ার ব্যর্থ: ${e.message}")
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth().testTag("share_pdf_report_btn"),
+                    ) {
+                        Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("PDF রিপোর্ট শেয়ার করুন")
                     }
                 }
             }

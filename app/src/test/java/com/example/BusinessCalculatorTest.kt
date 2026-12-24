@@ -194,4 +194,42 @@ class BusinessCalculatorTest {
         assertEquals(1000.0, state.salesWithItems.first { it.sale.id == "s1" }.calculatedProfit, 0.001)
         assertEquals(1400.0, state.dashboard.todayProfit, 0.001)
     }
+
+    @Test
+    fun clientStatementCsv_includesUtf8BomLaborBillAndBalances() {
+        val raw = RawLedgerData(
+            categories = DefaultCategories.all,
+            clients = listOf(ClientEntity("c1", "করিম")),
+            sales = listOf(
+                SaleEntity(
+                    id = "s1", txCode = "SL-1", clientId = "c1", dateMillis = 2L,
+                    dateKey = "2026-12-02", sector = EggSector.REGULAR,
+                    totalAmount = 5200.0, totalCostAmount = 4000.0, laborBill = 200.0, createdAt = 2L,
+                ),
+            ),
+            saleItems = listOf(
+                SaleItemEntity(1L, "s1", "reg_good", "গুড", 500, 10.0, 8.0, 5000.0, 4000.0),
+            ),
+            clientPayments = listOf(
+                ClientPaymentEntity("pm1", "PM-1", "c1", 2L, "2026-12-02", 6000.0, PaymentMethod.CASH, createdAt = 4L),
+            ),
+        )
+        val state = BusinessCalculator.compute(raw, todayKey = "2026-12-02")
+        val karim = state.clientSummaryById("c1")!!
+        val csv = com.example.export.ReportExporter.generateClientStatementCsv(
+            raw = raw,
+            summary = karim,
+            sales = state.salesWithItems,
+            payments = raw.clientPayments,
+            periodLabel = "সর্বমোট হিসাব",
+        )
+        org.junit.Assert.assertTrue(csv.startsWith('\uFEFF'))
+        org.junit.Assert.assertTrue(csv.contains("করিম"))
+        org.junit.Assert.assertTrue(csv.contains("মোট লেবার বিল"))
+        org.junit.Assert.assertTrue(csv.contains("200.00"))
+        org.junit.Assert.assertTrue(csv.contains("সর্বমোট অগ্রিম জমা"))
+        org.junit.Assert.assertTrue(csv.contains("800.00"))
+        org.junit.Assert.assertTrue(csv.contains("SL-1"))
+        org.junit.Assert.assertTrue(csv.contains("PM-1"))
+    }
 }

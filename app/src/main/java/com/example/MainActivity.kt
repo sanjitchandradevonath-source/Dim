@@ -116,7 +116,7 @@ fun DimHisabApp(
     val driveConsentLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartIntentSenderForResult()
     ) { result ->
-        viewModel.handleDriveConsentResult(result.data)
+        viewModel.handleDriveConsentResult(result.resultCode, result.data)
     }
 
     LaunchedEffect(Unit) {
@@ -127,8 +127,15 @@ fun DimHisabApp(
 
     LaunchedEffect(Unit) {
         viewModel.pendingConsentIntent.collect { authResult ->
-            authResult.pendingIntent?.let { pending ->
-                driveConsentLauncher.launch(IntentSenderRequest.Builder(pending.intentSender).build())
+            val pending = authResult.pendingIntent
+            if (pending != null) {
+                try {
+                    driveConsentLauncher.launch(IntentSenderRequest.Builder(pending.intentSender).build())
+                } catch (_: Exception) {
+                    viewModel.handleDriveConsentUnavailable()
+                }
+            } else {
+                viewModel.handleDriveConsentUnavailable()
             }
         }
     }
@@ -333,6 +340,7 @@ fun DimHisabApp(
                         )
                         AppScreen.CLIENTS -> ClientsScreen(
                             state = state,
+                            driveState = driveState,
                             selectedClientId = selectedClientId,
                             onOpenClient = viewModel::openClientDetail,
                             onCloseClient = viewModel::closeClientDetail,
@@ -343,6 +351,9 @@ fun DimHisabApp(
                             onToggleArchive = viewModel::toggleClientArchive,
                             onStartSaleForClient = viewModel::startSaleForClient,
                             onStartPaymentForClient = viewModel::startPaymentForClient,
+                            onUploadStatementToDrive = viewModel::uploadClientStatementToDrive,
+                            onOpenBackupScreen = { viewModel.navigateTo(AppScreen.BACKUP) },
+                            onMessage = viewModel::postMessage,
                             modifier = contentModifier,
                         )
                         AppScreen.CLIENT_PAYMENT -> ClientPaymentScreen(

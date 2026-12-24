@@ -138,10 +138,13 @@ fun BackupScreen(
                             Column {
                                 Text("Google Drive Backup ও Restore", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                                 Text(
-                                    text = if (driveState.isConnected) {
-                                        driveState.userInfo?.email?.takeIf { it.isNotBlank() } ?: "Google Account সংযুক্ত"
-                                    } else {
-                                        "অ্যাপ আনইনস্টল বা ফোন পরিবর্তন করলেও ডেটা ফিরে পান"
+                                    text = when {
+                                        driveState.isConnected ->
+                                            driveState.userInfo?.email?.takeIf { it.isNotBlank() } ?: "Google Account সংযুক্ত"
+                                        !driveState.userInfo?.email.isNullOrBlank() ->
+                                            "পূর্বে সংযুক্ত: ${driveState.userInfo?.email}"
+                                        else ->
+                                            "অ্যাপ আনইনস্টল বা ফোন পরিবর্তন করলেও ডেটা ফিরে পান"
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = if (driveState.isConnected) ledgerColors.profit else MaterialTheme.colorScheme.onSurfaceVariant,

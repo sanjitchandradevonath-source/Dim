@@ -36,6 +36,8 @@ data class RawLedgerData(
     val lastBackupTime: Long get() = settings[SettingKeys.LAST_BACKUP_TIME]?.toLongOrNull() ?: 0L
     val lastBackupFile: String get() = settings[SettingKeys.LAST_BACKUP_FILE].orEmpty()
     val autoForwardToCompany: Boolean get() = settings[SettingKeys.AUTO_FORWARD_TO_COMPANY] != "false"
+    val driveAccountEmail: String get() = settings[SettingKeys.DRIVE_ACCOUNT_EMAIL].orEmpty()
+    val driveAccountName: String get() = settings[SettingKeys.DRIVE_ACCOUNT_NAME].orEmpty()
 }
 
 data class SaleWithItems(

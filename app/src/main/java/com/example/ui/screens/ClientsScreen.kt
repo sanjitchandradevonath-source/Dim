@@ -1,6 +1,9 @@
 package com.example.ui.screens
 
+import android.app.Activity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -22,22 +25,30 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.Call
+import androidx.compose.material.icons.rounded.CloudDone
+import androidx.compose.material.icons.rounded.CloudUpload
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Payments
+import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.PointOfSale
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.TableChart
 import androidx.compose.material.icons.rounded.Unarchive
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -49,12 +60,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.local.ClientEntity
 import com.example.data.local.PaymentMethod
+import com.example.data.model.ClientSummary
 import com.example.data.model.ComputedLedgerState
+import com.example.export.ReportExporter
+import com.example.ui.DriveUiState
 import com.example.ui.components.CancelledBadge
 import com.example.ui.components.DateSelectorField
 import com.example.ui.components.EmptyStateCard
@@ -63,10 +78,12 @@ import com.example.ui.components.SectionHeader
 import com.example.ui.components.SectorBadge
 import com.example.ui.theme.LocalLedgerColors
 import com.example.util.BanglaFormat
+import java.io.File
 
 @Composable
 fun ClientsScreen(
     state: ComputedLedgerState,
+    driveState: DriveUiState,
     selectedClientId: String?,
     onOpenClient: (String) -> Unit,
     onCloseClient: () -> Unit,
@@ -75,6 +92,9 @@ fun ClientsScreen(
     onToggleArchive: (client: ClientEntity, archive: Boolean) -> Unit,
     onStartSaleForClient: (String) -> Unit,
     onStartPaymentForClient: (String) -> Unit,
+    onUploadStatementToDrive: (Activity, ClientSummary, File, String) -> Unit,
+    onOpenBackupScreen: () -> Unit,
+    onMessage: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     if (!selectedClientId.isNullOrBlank()) {
@@ -83,12 +103,16 @@ fun ClientsScreen(
         if (summary != null) {
             ClientDetailScreen(
                 state = state,
+                driveState = driveState,
                 clientId = selectedClientId,
                 onBack = onCloseClient,
                 onUpdateClient = onUpdateClient,
                 onToggleArchive = onToggleArchive,
                 onStartSale = { onStartSaleForClient(selectedClientId) },
                 onStartPayment = { onStartPaymentForClient(selectedClientId) },
+                onUploadStatementToDrive = onUploadStatementToDrive,
+                onOpenBackupScreen = onOpenBackupScreen,
+                onMessage = onMessage,
                 modifier = modifier,
             )
             return
@@ -280,20 +304,57 @@ private fun MiniStat(label: String, value: String, color: androidx.compose.ui.gr
 @Composable
 private fun ClientDetailScreen(
     state: ComputedLedgerState,
+    driveState: DriveUiState,
     clientId: String,
     onBack: () -> Unit,
     onUpdateClient: (client: ClientEntity, name: String, phone: String, address: String, onDone: () -> Unit) -> Unit,
     onToggleArchive: (client: ClientEntity, archive: Boolean) -> Unit,
     onStartSale: () -> Unit,
     onStartPayment: () -> Unit,
+    onUploadStatementToDrive: (Activity, ClientSummary, File, String) -> Unit,
+    onOpenBackupScreen: () -> Unit,
+    onMessage: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
+    val activity = context as? Activity
     val summary = state.clientSummaryById(clientId) ?: return
     val client = summary.client
     val ledgerColors = LocalLedgerColors.current
     var showEditDialog by remember { mutableStateOf(false) }
     var filterByDate by remember { mutableStateOf(false) }
     var filterDateKey by remember { mutableStateOf(BanglaFormat.todayKey()) }
+    var pendingSaveFile by remember { mutableStateOf<File?>(null) }
+
+    val savePdfLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/pdf")
+    ) { uri ->
+        val src = pendingSaveFile
+        pendingSaveFile = null
+        if (uri != null && src != null) {
+            try {
+                ReportExporter.copyFileToUri(context, src, uri)
+                onMessage("ক্লায়েন্ট হিসাব PDF সফলভাবে সেভ হয়েছে!")
+            } catch (e: Exception) {
+                onMessage("PDF সেভ ব্যর্থ: ${e.message}")
+            }
+        }
+    }
+
+    val saveCsvLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("text/csv")
+    ) { uri ->
+        val src = pendingSaveFile
+        pendingSaveFile = null
+        if (uri != null && src != null) {
+            try {
+                ReportExporter.copyFileToUri(context, src, uri)
+                onMessage("ক্লায়েন্ট হিসাব Excel (CSV) সেভ হয়েছে!")
+            } catch (e: Exception) {
+                onMessage("CSV সেভ ব্যর্থ: ${e.message}")
+            }
+        }
+    }
 
     val clientSales = remember(state.salesWithItems, clientId, filterByDate, filterDateKey) {
         state.salesWithItems.filter {
@@ -305,6 +366,7 @@ private fun ClientDetailScreen(
             it.clientId == clientId && (!filterByDate || it.dateKey == filterDateKey)
         }
     }
+    val periodLabel = if (filterByDate) BanglaFormat.formatDateKey(filterDateKey) else "সর্বমোট হিসাব"
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -412,6 +474,152 @@ private fun ClientDetailScreen(
                         Icon(Icons.Rounded.Payments, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
                         Text("টাকা জমা")
+                    }
+                }
+            }
+        }
+
+        // Download, Share & Google Drive Backup Card
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)),
+                shape = MaterialTheme.shapes.large,
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                "হিসাব ডাউনলোড ও Google Drive",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Text(
+                                text = if (driveState.isConnected) {
+                                    "Drive সংযুক্ত: ${driveState.userInfo?.email?.ifBlank { "Google Account" } ?: "Google Account"}"
+                                } else {
+                                    "PDF/Excel ডাউনলোড বা Google Drive-এ সংরক্ষণ করুন"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (driveState.isConnected) ledgerColors.profit else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        if (driveState.isBusy) {
+                            CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                        }
+                    }
+
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilledTonalButton(
+                            onClick = {
+                                try {
+                                    val pdf = ReportExporter.generateClientStatementPdf(
+                                        context, state.raw, summary, clientSales, clientPayments, periodLabel
+                                    )
+                                    val savedPath = ReportExporter.saveToDownloadsIfSupported(
+                                        context, pdf, pdf.name, "application/pdf"
+                                    )
+                                    if (savedPath != null) {
+                                        onMessage("ডাউনলোড সম্পন্ন: $savedPath")
+                                    } else {
+                                        pendingSaveFile = pdf
+                                        savePdfLauncher.launch(pdf.name)
+                                    }
+                                } catch (e: Exception) {
+                                    onMessage("PDF ডাউনলোড ব্যর্থ: ${e.message}")
+                                }
+                            },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                            modifier = Modifier.weight(1f).testTag("client_download_pdf_btn"),
+                        ) {
+                            Icon(Icons.Rounded.PictureAsPdf, contentDescription = "PDF ডাউনলোড", modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("PDF ডাউনলোড", maxLines = 1, style = MaterialTheme.typography.labelLarge)
+                        }
+                        FilledTonalButton(
+                            onClick = {
+                                try {
+                                    val csv = ReportExporter.writeClientStatementCsvFile(
+                                        context, state.raw, summary, clientSales, clientPayments, periodLabel
+                                    )
+                                    val savedPath = ReportExporter.saveToDownloadsIfSupported(
+                                        context, csv, csv.name, "text/csv"
+                                    )
+                                    if (savedPath != null) {
+                                        onMessage("ডাউনলোড সম্পন্ন: $savedPath")
+                                    } else {
+                                        pendingSaveFile = csv
+                                        saveCsvLauncher.launch(csv.name)
+                                    }
+                                } catch (e: Exception) {
+                                    onMessage("Excel (CSV) ডাউনলোড ব্যর্থ: ${e.message}")
+                                }
+                            },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                            modifier = Modifier.weight(1f).testTag("client_download_csv_btn"),
+                        ) {
+                            Icon(Icons.Rounded.TableChart, contentDescription = "Excel ডাউনলোড", modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Excel (CSV)", maxLines = 1, style = MaterialTheme.typography.labelLarge)
+                        }
+                    }
+
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = {
+                                try {
+                                    val pdf = ReportExporter.generateClientStatementPdf(
+                                        context, state.raw, summary, clientSales, clientPayments, periodLabel
+                                    )
+                                    ReportExporter.shareFile(context, pdf, "application/pdf", "${client.name}-এর হিসাব শেয়ার করুন")
+                                } catch (e: Exception) {
+                                    onMessage("শেয়ার ব্যর্থ: ${e.message}")
+                                }
+                            },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                            modifier = Modifier.weight(1f).testTag("client_share_pdf_btn"),
+                        ) {
+                            Icon(Icons.Rounded.Share, contentDescription = "শেয়ার", modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("শেয়ার করুন", maxLines = 1, style = MaterialTheme.typography.labelLarge)
+                        }
+                        Button(
+                            onClick = {
+                                val act = activity ?: return@Button
+                                try {
+                                    val pdf = ReportExporter.generateClientStatementPdf(
+                                        context, state.raw, summary, clientSales, clientPayments, periodLabel
+                                    )
+                                    onUploadStatementToDrive(act, summary, pdf, periodLabel)
+                                } catch (e: Exception) {
+                                    onMessage("Drive আপলোড প্রস্তুতি ব্যর্থ: ${e.message}")
+                                }
+                            },
+                            enabled = !driveState.isBusy && activity != null,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                            modifier = Modifier.weight(1f).testTag("client_upload_drive_btn"),
+                        ) {
+                            Icon(Icons.Rounded.CloudUpload, contentDescription = "Google Drive ব্যাকআপ", modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Drive-এ সেভ", maxLines = 1, style = MaterialTheme.typography.labelLarge)
+                        }
+                    }
+
+                    TextButton(
+                        onClick = onOpenBackupScreen,
+                        modifier = Modifier.align(Alignment.End),
+                    ) {
+                        Icon(
+                            imageVector = if (driveState.isConnected) Icons.Rounded.CloudDone else Icons.Rounded.Download,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text("সম্পূর্ণ Google Drive ব্যাকআপ ও রিস্টোর")
                     }
                 }
             }

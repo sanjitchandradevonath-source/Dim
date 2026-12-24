@@ -858,6 +858,24 @@ class LedgerRepository(
         logAudit("DRIVE_BACKUP", "BACKUP", fileName, "Google Drive-এ ব্যাকআপ সংরক্ষিত: $fileName")
     }
 
+    suspend fun saveDriveAccountInfo(email: String, name: String) {
+        dao.upsertSettings(
+            listOf(
+                AppSettingEntity(SettingKeys.DRIVE_ACCOUNT_EMAIL, email),
+                AppSettingEntity(SettingKeys.DRIVE_ACCOUNT_NAME, name),
+            )
+        )
+    }
+
+    suspend fun clearDriveAccountInfo() {
+        dao.upsertSettings(
+            listOf(
+                AppSettingEntity(SettingKeys.DRIVE_ACCOUNT_EMAIL, ""),
+                AppSettingEntity(SettingKeys.DRIVE_ACCOUNT_NAME, ""),
+            )
+        )
+    }
+
     private suspend fun logAudit(actionType: String, entityType: String, entityId: String, summaryBn: String) {
         dao.insertAuditLog(
             AuditLogEntity(
