@@ -1,0 +1,17 @@
+<resources>
+    <string name="app_name">ডিম ব্যবসার হিসাব</string>
+    <string name="menu_dashboard">ড্যাশবোর্ড</string>
+    <string name="menu_sales">বিক্রির হিসাব</string>
+    <string name="menu_clients">ক্লায়েন্ট</string>
+    <string name="menu_client_payment">ক্লায়েন্ট পেমেন্ট</string>
+    <string name="menu_company_purchase">কোম্পানি ক্রয়</string>
+    <string name="menu_company_payment">কোম্পানি পেমেন্ট</string>
+    <string name="menu_stock">ডিমের স্টক</string>
+    <string name="menu_price">দাম নির্ধারণ</string>
+    <string name="menu_profit_loss">লাভ-ক্ষতি</string>
+    <string name="menu_reports">রিপোর্ট</string>
+    <string name="menu_backup">ব্যাকআপ ও রিস্টোর</string>
+    <string name="menu_settings">সেটিংস</string>
+    <string name="sector_regular">সাধারণ ডিম</string>
+    <string name="sector_hatching">হ্যাচিং ডিম</string>
+</resources>

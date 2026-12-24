@@ -1,0 +1,6 @@
+{
+  "name": "ডিম ব্যবসার হিসাব",
+  "description": "বাংলাদেশের ডিম ব্যবসার দৈনিক কেনা-বেচা, ক্লায়েন্টের বকেয়া, কোম্পানি হিসাব, স্টক, লাভ-ক্ষতি, রিপোর্ট ও অফলাইন ব্যাকআপ অ্যাপ।",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

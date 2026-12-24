@@ -1,0 +1,500 @@
+package com.example.ui.screens
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Archive
+import androidx.compose.material.icons.rounded.Call
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Groups
+import androidx.compose.material.icons.rounded.LocationOn
+import androidx.compose.material.icons.rounded.Payments
+import androidx.compose.material.icons.rounded.PointOfSale
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Unarchive
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.example.data.local.ClientEntity
+import com.example.data.local.PaymentMethod
+import com.example.data.model.ComputedLedgerState
+import com.example.ui.components.CancelledBadge
+import com.example.ui.components.DateSelectorField
+import com.example.ui.components.EmptyStateCard
+import com.example.ui.components.LedgerSummaryRow
+import com.example.ui.components.SectionHeader
+import com.example.ui.components.SectorBadge
+import com.example.ui.theme.LocalLedgerColors
+import com.example.util.BanglaFormat
+
+@Composable
+fun ClientsScreen(
+    state: ComputedLedgerState,
+    selectedClientId: String?,
+    onOpenClient: (String) -> Unit,
+    onCloseClient: () -> Unit,
+    onAddClient: (name: String, phone: String, address: String, onDone: () -> Unit) -> Unit,
+    onUpdateClient: (client: ClientEntity, name: String, phone: String, address: String, onDone: () -> Unit) -> Unit,
+    onToggleArchive: (client: ClientEntity, archive: Boolean) -> Unit,
+    onStartSaleForClient: (String) -> Unit,
+    onStartPaymentForClient: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    if (!selectedClientId.isNullOrBlank()) {
+        BackHandler { onCloseClient() }
+        val summary = state.clientSummaryById(selectedClientId)
+        if (summary != null) {
+            ClientDetailScreen(
+                state = state,
+                clientId = selectedClientId,
+                onBack = onCloseClient,
+                onUpdateClient = onUpdateClient,
+                onToggleArchive = onToggleArchive,
+                onStartSale = { onStartSaleForClient(selectedClientId) },
+                onStartPayment = { onStartPaymentForClient(selectedClientId) },
+                modifier = modifier,
+            )
+            return
+        }
+    }
+
+    val ledgerColors = LocalLedgerColors.current
+    var searchQuery by remember { mutableStateOf("") }
+    var showArchived by remember { mutableStateOf(false) }
+    var showAddDialog by remember { mutableStateOf(false) }
+
+    val filtered = remember(state.clientSummaries, searchQuery, showArchived) {
+        state.clientSummaries.filter { s ->
+            s.client.isArchived == showArchived &&
+                (searchQuery.isBlank() || s.client.name.contains(searchQuery, ignoreCase = true) || s.client.phone.contains(searchQuery))
+        }
+    }
+
+    LazyColumn(
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column {
+                    Text(
+                        text = "ক্লায়েন্ট ব্যবস্থাপনা",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        text = "মোট বকেয়া: ${BanglaFormat.formatTaka(state.dashboard.totalClientDue)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ledgerColors.due,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+                Button(
+                    onClick = { showAddDialog = true },
+                    modifier = Modifier.testTag("add_client_button"),
+                ) {
+                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("নতুন যোগ")
+                }
+            }
+        }
+
+        item {
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                placeholder = { Text("নাম বা মোবাইল নম্বর দিয়ে খুঁজুন...") },
+                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = "খুঁজুন") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    selected = !showArchived,
+                    onClick = { showArchived = false },
+                    label = { Text("সক্রিয় (${BanglaFormat.formatInteger(state.clientSummaries.count { !it.client.isArchived })})") },
+                )
+                FilterChip(
+                    selected = showArchived,
+                    onClick = { showArchived = true },
+                    label = { Text("আর্কাইভ (${BanglaFormat.formatInteger(state.clientSummaries.count { it.client.isArchived })})") },
+                )
+            }
+        }
+
+        if (filtered.isEmpty()) {
+            item {
+                EmptyStateCard(
+                    icon = Icons.Rounded.Groups,
+                    title = if (showArchived) "আর্কাইভে কোনো ক্লায়েন্ট নেই" else "কোনো ক্লায়েন্ট পাওয়া যায়নি",
+                    subtitle = if (showArchived) "পুরোনো ক্লায়েন্ট আর্কাইভ করলে এখানে দেখা যাবে।" else "যত খুশি ক্লায়েন্ট যোগ করুন ও সবার হিসাব একসাথে রাখুন।",
+                    actionLabel = if (!showArchived) "নতুন ক্লায়েন্ট যোগ করুন" else null,
+                    onAction = if (!showArchived) ({ showAddDialog = true }) else null,
+                )
+            }
+        } else {
+            items(filtered, key = { it.client.id }) { summary ->
+                val c = summary.client
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onOpenClient(c.id) }
+                        .testTag("client_card_${c.id}"),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(c.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                if (c.phone.isNotBlank() || c.address.isNotBlank()) {
+                                    Text(
+                                        text = listOf(c.phone, c.address).filter { it.isNotBlank() }.joinToString(" • "),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                            Surface(
+                                color = if (summary.totalDue > 0.5) ledgerColors.dueContainer else ledgerColors.profitContainer,
+                                shape = RoundedCornerShape(10.dp),
+                            ) {
+                                Text(
+                                    text = if (summary.totalDue > 0.5) "বাকি ${BanglaFormat.formatTaka(summary.totalDue)}" else "পরিশোধিত",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (summary.totalDue > 0.5) ledgerColors.due else ledgerColors.profit,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                )
+                            }
+                        }
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            MiniStat("সাধারণ ডিম", BanglaFormat.formatTaka(summary.regularSalesTotal), ledgerColors.regularSector)
+                            MiniStat("হ্যাচিং ডিম", BanglaFormat.formatTaka(summary.hatchingSalesTotal), ledgerColors.hatchingSector)
+                            MiniStat("জমা", BanglaFormat.formatTaka(summary.totalPaid), ledgerColors.profit)
+                        }
+                    }
+                }
+            }
+        }
+
+        item { Spacer(Modifier.height(16.dp)) }
+    }
+
+    if (showAddDialog) {
+        QuickClientFormDialog(
+            title = "নতুন ক্লায়েন্ট যোগ করুন",
+            initialName = "",
+            initialPhone = "",
+            initialAddress = "",
+            onDismiss = { showAddDialog = false },
+            onSave = { name, phone, address ->
+                onAddClient(name, phone, address) { showAddDialog = false }
+            },
+        )
+    }
+}
+
+@Composable
+private fun MiniStat(label: String, value: String, color: androidx.compose.ui.graphics.Color) {
+    Column {
+        Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(value, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = color)
+    }
+}
+
+@Composable
+private fun ClientDetailScreen(
+    state: ComputedLedgerState,
+    clientId: String,
+    onBack: () -> Unit,
+    onUpdateClient: (client: ClientEntity, name: String, phone: String, address: String, onDone: () -> Unit) -> Unit,
+    onToggleArchive: (client: ClientEntity, archive: Boolean) -> Unit,
+    onStartSale: () -> Unit,
+    onStartPayment: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val summary = state.clientSummaryById(clientId) ?: return
+    val client = summary.client
+    val ledgerColors = LocalLedgerColors.current
+    var showEditDialog by remember { mutableStateOf(false) }
+    var filterByDate by remember { mutableStateOf(false) }
+    var filterDateKey by remember { mutableStateOf(BanglaFormat.todayKey()) }
+
+    val clientSales = remember(state.salesWithItems, clientId, filterByDate, filterDateKey) {
+        state.salesWithItems.filter {
+            it.sale.clientId == clientId && (!filterByDate || it.sale.dateKey == filterDateKey)
+        }
+    }
+    val clientPayments = remember(state.raw.clientPayments, clientId, filterByDate, filterDateKey) {
+        state.raw.clientPayments.filter {
+            it.clientId == clientId && (!filterByDate || it.dateKey == filterDateKey)
+        }
+    }
+
+    LazyColumn(
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "পেছনে যান")
+                    }
+                    Column {
+                        Text(client.name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                        Text(
+                            text = if (client.isArchived) "আর্কাইভ করা ক্লায়েন্ট" else "আইডি: ${client.id.take(10)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                Row {
+                    IconButton(onClick = { showEditDialog = true }) {
+                        Icon(Icons.Rounded.Edit, contentDescription = "ক্লায়েন্ট তথ্য পরিবর্তন")
+                    }
+                    IconButton(onClick = { onToggleArchive(client, !client.isArchived) }) {
+                        Icon(
+                            imageVector = if (client.isArchived) Icons.Rounded.Unarchive else Icons.Rounded.Archive,
+                            contentDescription = if (client.isArchived) "সক্রিয় করুন" else "আর্কাইভ করুন",
+                        )
+                    }
+                }
+            }
+        }
+
+        // Contact & Breakdown Card
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                shape = MaterialTheme.shapes.large,
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (client.phone.isNotBlank()) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Icon(Icons.Rounded.Call, contentDescription = null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
+                            Text(client.phone, style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                    if (client.address.isNotBlank()) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Icon(Icons.Rounded.LocationOn, contentDescription = null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
+                            Text(client.address, style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                    if (client.phone.isNotBlank() || client.address.isNotBlank()) {
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp), color = MaterialTheme.colorScheme.outlineVariant)
+                    }
+                    LedgerSummaryRow("সাধারণ ডিম বিক্রি", BanglaFormat.formatTaka(summary.regularSalesTotal), ledgerColors.regularSector)
+                    LedgerSummaryRow("হ্যাচিং ডিম বিক্রি", BanglaFormat.formatTaka(summary.hatchingSalesTotal), ledgerColors.hatchingSector)
+                    LedgerSummaryRow("মোট বিক্রি", BanglaFormat.formatTaka(summary.totalSales), bold = true)
+                    LedgerSummaryRow("মোট টাকা জমা", BanglaFormat.formatTaka(summary.totalPaid), ledgerColors.profit)
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp), color = MaterialTheme.colorScheme.outlineVariant)
+                    LedgerSummaryRow(
+                        "সর্বমোট বকেয়া",
+                        BanglaFormat.formatTaka(summary.totalDue),
+                        valueColor = if (summary.totalDue > 0.5) ledgerColors.due else ledgerColors.profit,
+                        bold = true,
+                    )
+                }
+            }
+        }
+
+        // Quick Actions
+        if (!client.isArchived) {
+            item {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Button(onClick = onStartSale, modifier = Modifier.weight(1f)) {
+                        Icon(Icons.Rounded.PointOfSale, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("নতুন বিক্রি")
+                    }
+                    FilledTonalButton(onClick = onStartPayment, modifier = Modifier.weight(1f)) {
+                        Icon(Icons.Rounded.Payments, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("টাকা জমা")
+                    }
+                }
+            }
+        }
+
+        // Date Filter
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                SectionHeader(title = "লেনদেন ইতিহাস")
+                TextButton(onClick = { filterByDate = !filterByDate }) {
+                    Text(if (filterByDate) "সব তারিখ দেখুন" else "তারিখ ফিল্টার")
+                }
+            }
+            if (filterByDate) {
+                DateSelectorField(
+                    label = "নির্বাচিত তারিখ",
+                    dateKey = filterDateKey,
+                    onDateSelected = { filterDateKey = it },
+                )
+            }
+        }
+
+        // Sales list
+        item {
+            Text(
+                "বিক্রির হিসাব (${BanglaFormat.formatInteger(clientSales.size)})",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.primary,
+            )
+        }
+        items(clientSales, key = { "s_${it.sale.id}" }) { sItem ->
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(BanglaFormat.formatDateKey(sItem.sale.dateKey), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                            SectorBadge(sItem.sale.sector)
+                            if (sItem.sale.isCancelled) CancelledBadge()
+                        }
+                        Text(
+                            BanglaFormat.formatTaka(sItem.sale.totalAmount),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                    Text(
+                        sItem.items.joinToString(" • ") { "${it.categoryNameSnapshot}: ${BanglaFormat.formatInteger(it.quantity)}×${BanglaFormat.formatUnitPrice(it.unitSellPrice)}" },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+
+        // Payments list
+        item {
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "টাকা জমার হিসাব (${BanglaFormat.formatInteger(clientPayments.size)})",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                color = ledgerColors.profit,
+            )
+        }
+        items(clientPayments, key = { "p_${it.id}" }) { pay ->
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(BanglaFormat.formatDateKey(pay.dateKey), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                            if (pay.isCancelled) CancelledBadge()
+                        }
+                        Text(
+                            "${PaymentMethod.labelBn(pay.method)} • ${pay.txCode}" + if (pay.note.isNotBlank()) " • ${pay.note}" else "",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Text(
+                        BanglaFormat.formatTaka(pay.amount),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = ledgerColors.profit,
+                    )
+                }
+            }
+        }
+
+        item { Spacer(Modifier.height(16.dp)) }
+    }
+
+    if (showEditDialog) {
+        QuickClientFormDialog(
+            title = "ক্লায়েন্ট তথ্য পরিবর্তন",
+            initialName = client.name,
+            initialPhone = client.phone,
+            initialAddress = client.address,
+            onDismiss = { showEditDialog = false },
+            onSave = { name, phone, address ->
+                onUpdateClient(client, name, phone, address) { showEditDialog = false }
+            },
+        )
+    }
+}

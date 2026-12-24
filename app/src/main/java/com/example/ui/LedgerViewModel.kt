@@ -1,0 +1,592 @@
+package com.example.ui
+
+import android.app.Activity
+import android.app.Application
+import android.content.Intent
+import android.net.Uri
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.data.backup.AuthFlowOutcome
+import com.example.data.backup.BackupSerializer
+import com.example.data.backup.DriveBackupFile
+import com.example.data.backup.GoogleDriveBackupManager
+import com.example.data.backup.GoogleUserInfo
+import com.example.data.local.AppDatabase
+import com.example.data.local.BackupSnapshotEntity
+import com.example.data.local.ClientEntity
+import com.example.data.local.ClientPaymentEntity
+import com.example.data.local.CompanyPaymentEntity
+import com.example.data.local.CompanyPurchaseEntity
+import com.example.data.local.EggCategoryEntity
+import com.example.data.local.ExpenseEntity
+import com.example.data.local.SaleEntity
+import com.example.data.local.SettingKeys
+import com.example.data.local.StockAdjustmentEntity
+import com.example.data.model.ComputedLedgerState
+import com.example.data.repository.LedgerRepository
+import com.example.data.repository.SaleLineInput
+import com.example.util.BanglaFormat
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.UUID
+
+data class DriveUiState(
+    val isConnected: Boolean = false,
+    val isBusy: Boolean = false,
+    val userInfo: GoogleUserInfo? = null,
+    val accessToken: String? = null,
+    val backups: List<DriveBackupFile> = emptyList(),
+    val statusMessage: String? = null,
+    val errorMessage: String? = null,
+)
+
+class LedgerViewModel(application: Application) : AndroidViewModel(application) {
+    private val db = AppDatabase.getInstance(application)
+    val repository = LedgerRepository(application, db)
+    val driveManager = GoogleDriveBackupManager(application)
+
+    val ledgerState: StateFlow<ComputedLedgerState> = repository.ledgerStateFlow
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = ComputedLedgerState(),
+        )
+
+    private val _currentScreen = MutableStateFlow(AppScreen.DASHBOARD)
+    val currentScreen: StateFlow<AppScreen> = _currentScreen.asStateFlow()
+
+    private val _selectedClientId = MutableStateFlow<String?>(null)
+    val selectedClientId: StateFlow<String?> = _selectedClientId.asStateFlow()
+
+    private val _preselectedSaleClientId = MutableStateFlow<String?>(null)
+    val preselectedSaleClientId: StateFlow<String?> = _preselectedSaleClientId.asStateFlow()
+
+    private val _preselectedPaymentClientId = MutableStateFlow<String?>(null)
+    val preselectedPaymentClientId: StateFlow<String?> = _preselectedPaymentClientId.asStateFlow()
+
+    private val _driveState = MutableStateFlow(DriveUiState())
+    val driveState: StateFlow<DriveUiState> = _driveState.asStateFlow()
+
+    private val _isSaving = MutableStateFlow(false)
+    val isSaving: StateFlow<Boolean> = _isSaving.asStateFlow()
+
+    private val _snackbarEvents = MutableSharedFlow<String>(extraBufferCapacity = 10)
+    val snackbarEvents: SharedFlow<String> = _snackbarEvents.asSharedFlow()
+
+    private val _pendingConsentIntent = MutableSharedFlow<com.google.android.gms.auth.api.identity.AuthorizationResult>(extraBufferCapacity = 1)
+    val pendingConsentIntent: SharedFlow<com.google.android.gms.auth.api.identity.AuthorizationResult> = _pendingConsentIntent.asSharedFlow()
+
+    private var pendingDriveActionAfterAuth: (() -> Unit)? = null
+
+    init {
+        viewModelScope.launch {
+            runDailyAutoBackupCheck()
+        }
+    }
+
+    fun navigateTo(screen: AppScreen) {
+        _selectedClientId.value = null
+        _currentScreen.value = screen
+    }
+
+    fun openClientDetail(clientId: String) {
+        _selectedClientId.value = clientId
+        _currentScreen.value = AppScreen.CLIENTS
+    }
+
+    fun closeClientDetail() {
+        _selectedClientId.value = null
+    }
+
+    fun startSaleForClient(clientId: String) {
+        _preselectedSaleClientId.value = clientId
+        _selectedClientId.value = null
+        _currentScreen.value = AppScreen.DAILY_SALES
+    }
+
+    fun consumePreselectedSaleClient(): String? {
+        val id = _preselectedSaleClientId.value
+        _preselectedSaleClientId.value = null
+        return id
+    }
+
+    fun startPaymentForClient(clientId: String) {
+        _preselectedPaymentClientId.value = clientId
+        _selectedClientId.value = null
+        _currentScreen.value = AppScreen.CLIENT_PAYMENT
+    }
+
+    fun consumePreselectedPaymentClient(): String? {
+        val id = _preselectedPaymentClientId.value
+        _preselectedPaymentClientId.value = null
+        return id
+    }
+
+    fun postMessage(msg: String) {
+        _snackbarEvents.tryEmit(msg)
+    }
+
+    private fun runAction(
+        successMessage: String? = null,
+        onSuccess: () -> Unit = {},
+        block: suspend () -> Unit,
+    ) {
+        if (_isSaving.value) return
+        _isSaving.value = true
+        viewModelScope.launch {
+            try {
+                block()
+                if (successMessage != null) postMessage(successMessage)
+                onSuccess()
+            } catch (e: Exception) {
+                postMessage(e.message ?: "কিছু ভুল হয়েছে, আবার চেষ্টা করুন।")
+            } finally {
+                _isSaving.value = false
+            }
+        }
+    }
+
+    // --- Business Operations ---
+    fun updateCategoryPrice(category: EggCategoryEntity, price: Double, threshold: Int? = null, onDone: () -> Unit = {}) =
+        runAction("${category.nameBn} ডিমের নতুন দাম সংরক্ষিত হয়েছে", onDone) {
+            repository.updateCategoryPrice(category, price, threshold)
+        }
+
+    fun addClient(name: String, phone: String, address: String, onDone: (ClientEntity) -> Unit = {}) {
+        if (_isSaving.value) return
+        _isSaving.value = true
+        viewModelScope.launch {
+            try {
+                val created = repository.addClient(name, phone, address)
+                postMessage("ক্লায়েন্ট '${created.name}' যোগ করা হয়েছে")
+                onDone(created)
+            } catch (e: Exception) {
+                postMessage(e.message ?: "ক্লায়েন্ট যোগ করা যায়নি।")
+            } finally {
+                _isSaving.value = false
+            }
+        }
+    }
+
+    fun updateClient(client: ClientEntity, name: String, phone: String, address: String, onDone: () -> Unit = {}) =
+        runAction("ক্লায়েন্টের তথ্য আপডেট হয়েছে", onDone) {
+            repository.updateClient(client, name, phone, address)
+        }
+
+    fun toggleClientArchive(client: ClientEntity, archive: Boolean) =
+        runAction(if (archive) "ক্লায়েন্ট আর্কাইভ করা হয়েছে" else "ক্লায়েন্ট পুনরায় সক্রিয় হয়েছে") {
+            repository.toggleClientArchive(client, archive)
+        }
+
+    fun saveSale(
+        clientId: String,
+        dateKey: String,
+        sector: String,
+        lines: List<SaleLineInput>,
+        note: String,
+        onDone: () -> Unit = {},
+    ) {
+        val idempotencyId = "SL-${UUID.randomUUID()}"
+        runAction("বিক্রির হিসাব সফলভাবে সংরক্ষিত হয়েছে", onDone) {
+            repository.addSale(clientId, dateKey, sector, lines, note, idempotencyId)
+        }
+    }
+
+    fun cancelSale(sale: SaleEntity, reason: String = "ভুল এন্ট্রি বাতিল") =
+        runAction("বিক্রি এন্ট্রি বাতিল ও হিসাব পুনঃগণনা হয়েছে") {
+            repository.cancelSale(sale, reason)
+        }
+
+    fun saveClientPayment(
+        clientId: String,
+        dateKey: String,
+        amount: Double,
+        method: String,
+        note: String,
+        forwardToCompany: Boolean,
+        onDone: () -> Unit = {},
+    ) {
+        val idempotencyId = "PM-${UUID.randomUUID()}"
+        val msg = if (forwardToCompany) {
+            "টাকা জমা ও সরাসরি কোম্পানিতে পরিশোধ হিসেবে যুক্ত হয়েছে"
+        } else {
+            "টাকা জমা সংরক্ষিত হয়েছে, বকেয়া আপডেট হয়েছে"
+        }
+        runAction(msg, onDone) {
+            repository.addClientPayment(clientId, dateKey, amount, method, note, forwardToCompany, idempotencyId)
+        }
+    }
+
+    fun cancelClientPayment(payment: ClientPaymentEntity) =
+        runAction("পেমেন্ট বাতিল ও বকেয়া পুনঃগণনা হয়েছে") {
+            repository.cancelClientPayment(payment)
+        }
+
+    fun saveCompanyPurchase(
+        companyName: String,
+        dateKey: String,
+        category: EggCategoryEntity,
+        quantity: Int,
+        unitBuyPrice: Double,
+        paidNow: Double,
+        method: String,
+        note: String,
+        onDone: () -> Unit = {},
+    ) {
+        val idempotencyId = "CP-${UUID.randomUUID()}"
+        runAction("কোম্পানি ক্রয় ও স্টক আপডেট হয়েছে", onDone) {
+            repository.addCompanyPurchase(
+                companyName, dateKey, category, quantity, unitBuyPrice, paidNow, method, note, idempotencyId
+            )
+        }
+    }
+
+    fun cancelCompanyPurchase(purchase: CompanyPurchaseEntity) =
+        runAction("কোম্পানি ক্রয় বাতিল ও স্টক পুনঃগণনা হয়েছে") {
+            repository.cancelCompanyPurchase(purchase)
+        }
+
+    fun saveCompanyPayment(
+        dateKey: String,
+        amount: Double,
+        method: String,
+        note: String,
+        onDone: () -> Unit = {},
+    ) {
+        val idempotencyId = "KP-${UUID.randomUUID()}"
+        runAction("কোম্পানির পরিশোধ সংরক্ষিত হয়েছে", onDone) {
+            repository.addCompanyPayment(dateKey, amount, method, note, idempotencyId)
+        }
+    }
+
+    fun cancelCompanyPayment(payment: CompanyPaymentEntity) =
+        runAction("কোম্পানি পেমেন্ট বাতিল করা হয়েছে") {
+            repository.cancelCompanyPayment(payment)
+        }
+
+    fun saveStockAdjustment(
+        category: EggCategoryEntity,
+        dateKey: String,
+        quantityChange: Int,
+        reason: String,
+        onDone: () -> Unit = {},
+    ) {
+        val idempotencyId = "AD-${UUID.randomUUID()}"
+        runAction("স্টক সমন্বয় সংরক্ষিত হয়েছে", onDone) {
+            repository.addStockAdjustment(category, dateKey, quantityChange, reason, idempotencyId)
+        }
+    }
+
+    fun cancelStockAdjustment(adj: StockAdjustmentEntity) =
+        runAction("স্টক সমন্বয় বাতিল করা হয়েছে") {
+            repository.cancelStockAdjustment(adj)
+        }
+
+    fun saveExpense(
+        dateKey: String,
+        category: String,
+        title: String,
+        amount: Double,
+        note: String,
+        onDone: () -> Unit = {},
+    ) {
+        val idempotencyId = "EX-${UUID.randomUUID()}"
+        runAction("খরচ যোগ হয়েছে, নিট লাভ আপডেট হয়েছে", onDone) {
+            repository.addExpense(dateKey, category, title, amount, note, idempotencyId)
+        }
+    }
+
+    fun cancelExpense(expense: ExpenseEntity) =
+        runAction("খরচ বাতিল ও নিট লাভ পুনঃগণনা হয়েছে") {
+            repository.cancelExpense(expense)
+        }
+
+    fun saveBusinessProfile(businessName: String, companyName: String, phone: String, address: String) =
+        runAction("ব্যবসার তথ্য সংরক্ষিত হয়েছে") {
+            repository.updateBusinessProfile(businessName, companyName, phone, address)
+        }
+
+    fun setAutoBackupEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.updateSetting(SettingKeys.AUTO_BACKUP_ENABLED, if (enabled) "true" else "false")
+            postMessage(if (enabled) "দৈনিক স্বয়ংক্রিয় ব্যাকআপ চালু হয়েছে" else "স্বয়ংক্রিয় ব্যাকআপ বন্ধ করা হয়েছে")
+        }
+    }
+
+    fun setAutoForwardToCompany(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.updateSetting(SettingKeys.AUTO_FORWARD_TO_COMPANY, if (enabled) "true" else "false")
+            postMessage(
+                if (enabled) "ক্লায়েন্টের টাকা সরাসরি কোম্পানিতে যোগ করা চালু হয়েছে"
+                else "সরাসরি কোম্পানিতে যোগ করা বন্ধ করা হয়েছে"
+            )
+        }
+    }
+
+    // --- Local Backup Snapshots & File Import/Export ---
+    fun createLocalSnapshot() = runAction("ফোনে নিরাপদ ব্যাকআপ সংরক্ষিত হয়েছে") {
+        repository.createInternalBackupSnapshot("INTERNAL_MANUAL")
+    }
+
+    fun deleteLocalSnapshot(snapshot: BackupSnapshotEntity) {
+        viewModelScope.launch {
+            repository.deleteInternalSnapshot(snapshot)
+            postMessage("পুরোনো ব্যাকআপ মুছে ফেলা হয়েছে")
+        }
+    }
+
+    fun restoreFromLocalSnapshot(snapshot: BackupSnapshotEntity) {
+        viewModelScope.launch {
+            try {
+                val json = withContext(Dispatchers.IO) { File(snapshot.filePath).readText(Charsets.UTF_8) }
+                val parsed = BackupSerializer.parseAndVerify(json).getOrThrow()
+                repository.restoreFromVerifiedBackup(parsed, snapshot.fileName)
+                postMessage("ব্যাকআপ থেকে ${BanglaFormat.formatInteger(parsed.recordCount)}টি রেকর্ড সফলভাবে রিস্টোর হয়েছে!")
+            } catch (e: Exception) {
+                postMessage("রিস্টোর ব্যর্থ: ${e.message}")
+            }
+        }
+    }
+
+    fun exportBackupToUri(uri: Uri) {
+        viewModelScope.launch {
+            try {
+                val raw = repository.getRawSnapshotOnce()
+                val (json, _) = BackupSerializer.serialize(raw)
+                withContext(Dispatchers.IO) {
+                    getApplication<Application>().contentResolver.openOutputStream(uri)?.use { os ->
+                        os.write(json.toByteArray(Charsets.UTF_8))
+                    } ?: error("ফাইল লিখতে সমস্যা হয়েছে।")
+                }
+                repository.createInternalBackupSnapshot("EXPORTED_FILE")
+                postMessage("ব্যাকআপ ফাইল সফলভাবে এক্সপোর্ট হয়েছে")
+            } catch (e: Exception) {
+                postMessage("এক্সপোর্ট ব্যর্থ: ${e.message}")
+            }
+        }
+    }
+
+    fun importBackupFromUri(uri: Uri) {
+        viewModelScope.launch {
+            try {
+                val json = withContext(Dispatchers.IO) {
+                    getApplication<Application>().contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use {
+                        it.readText()
+                    } ?: error("ফাইল পড়া যায়নি।")
+                }
+                val parsed = BackupSerializer.parseAndVerify(json).getOrThrow()
+                repository.restoreFromVerifiedBackup(parsed, "ফাইল ইমপোর্ট")
+                postMessage("ফাইল থেকে ${BanglaFormat.formatInteger(parsed.recordCount)}টি রেকর্ড রিস্টোর হয়েছে!")
+            } catch (e: Exception) {
+                postMessage("ইমপোর্ট ব্যর্থ: ${e.message}")
+            }
+        }
+    }
+
+    // --- Google Drive Backup & Restore ---
+    fun connectGoogleDrive(activity: Activity, afterAuth: (() -> Unit)? = null) {
+        pendingDriveActionAfterAuth = afterAuth
+        _driveState.update { it.copy(isBusy = true, errorMessage = null, statusMessage = "Google Account-এর সাথে সংযোগ হচ্ছে...") }
+        viewModelScope.launch {
+            when (val outcome = driveManager.requestAuthorization(activity)) {
+                is AuthFlowOutcome.Authorized -> onDriveAuthorized(outcome.accessToken)
+                is AuthFlowOutcome.NeedsConsent -> {
+                    _driveState.update { it.copy(isBusy = false, statusMessage = "অনুমোদন স্ক্রিনে সম্মতি দিন...") }
+                    _pendingConsentIntent.tryEmit(outcome.result)
+                }
+                is AuthFlowOutcome.Failed -> {
+                    pendingDriveActionAfterAuth = null
+                    _driveState.update { it.copy(isBusy = false, errorMessage = outcome.messageBn, statusMessage = null) }
+                }
+            }
+        }
+    }
+
+    fun handleDriveConsentResult(data: Intent?) {
+        val result = driveManager.extractTokenFromIntent(data)
+        result.onSuccess { token ->
+            viewModelScope.launch { onDriveAuthorized(token) }
+        }.onFailure { err ->
+            pendingDriveActionAfterAuth = null
+            _driveState.update {
+                it.copy(
+                    isBusy = false,
+                    errorMessage = "Google Drive অনুমোদন সম্পন্ন হয়নি: ${err.message}",
+                    statusMessage = null,
+                )
+            }
+        }
+    }
+
+    private suspend fun onDriveAuthorized(token: String) {
+        val userInfo = driveManager.fetchUserInfo(token).getOrNull()
+        val backupsResult = driveManager.listBackups(token)
+        _driveState.update {
+            it.copy(
+                isConnected = true,
+                isBusy = false,
+                accessToken = token,
+                userInfo = userInfo ?: it.userInfo,
+                backups = backupsResult.getOrDefault(it.backups),
+                statusMessage = "Google Drive সফলভাবে সংযুক্ত হয়েছে",
+                errorMessage = backupsResult.exceptionOrNull()?.message,
+            )
+        }
+        val followUp = pendingDriveActionAfterAuth
+        pendingDriveActionAfterAuth = null
+        followUp?.invoke()
+    }
+
+    fun disconnectGoogleDrive() {
+        val token = _driveState.value.accessToken
+        viewModelScope.launch {
+            if (!token.isNullOrBlank()) {
+                driveManager.clearCachedToken(token)
+            }
+            _driveState.value = DriveUiState(statusMessage = "Google Account সংযোগ বিচ্ছিন্ন করা হয়েছে")
+        }
+    }
+
+    fun refreshDriveBackups(activity: Activity) {
+        val token = _driveState.value.accessToken
+        if (token.isNullOrBlank()) {
+            connectGoogleDrive(activity) { refreshDriveBackups(activity) }
+            return
+        }
+        viewModelScope.launch {
+            _driveState.update { it.copy(isBusy = true, errorMessage = null) }
+            driveManager.listBackups(token).onSuccess { list ->
+                _driveState.update { it.copy(isBusy = false, backups = list, statusMessage = "${BanglaFormat.formatInteger(list.size)}টি ব্যাকআপ পাওয়া গেছে") }
+            }.onFailure { e ->
+                _driveState.update { it.copy(isBusy = false, errorMessage = e.message) }
+            }
+        }
+    }
+
+    fun backupNowToGoogleDrive(activity: Activity) {
+        val token = _driveState.value.accessToken
+        if (token.isNullOrBlank()) {
+            connectGoogleDrive(activity) { backupNowToGoogleDrive(activity) }
+            return
+        }
+        viewModelScope.launch {
+            _driveState.update { it.copy(isBusy = true, errorMessage = null, statusMessage = "Google Drive-এ ব্যাকআপ আপলোড হচ্ছে...") }
+            try {
+                val now = System.currentTimeMillis()
+                val raw = repository.getRawSnapshotOnce()
+                val (json, checksum) = BackupSerializer.serialize(raw, now)
+                val recordCount = raw.clients.size + raw.sales.size + raw.clientPayments.size +
+                    raw.companyPurchases.size + raw.companyPayments.size + raw.stockAdjustments.size + raw.expenses.size
+                val fileName = "dim_hisab_backup_${BanglaFormat.dateKeyFromMillis(now)}_${now % 100000}.json"
+                val desc = "Records:$recordCount|SHA:${checksum.take(12)}"
+
+                val uploadRes = driveManager.uploadBackup(token, fileName, json, desc)
+                val uploaded = uploadRes.getOrThrow()
+                repository.recordDriveBackupSuccess(uploaded.name, now)
+                repository.createInternalBackupSnapshot("INTERNAL_MANUAL")
+
+                val refreshed = driveManager.listBackups(token).getOrDefault(listOf(uploaded) + _driveState.value.backups)
+                _driveState.update {
+                    it.copy(
+                        isBusy = false,
+                        backups = refreshed,
+                        statusMessage = "Google Drive ব্যাকআপ সম্পন্ন (${BanglaFormat.formatInteger(recordCount)}টি রেকর্ড)",
+                        errorMessage = null,
+                    )
+                }
+                postMessage("Google Drive-এ ব্যাকআপ সফলভাবে সংরক্ষিত হয়েছে!")
+            } catch (e: Exception) {
+                _driveState.update {
+                    it.copy(
+                        isBusy = false,
+                        errorMessage = e.message ?: "Google Drive ব্যাকআপ ব্যর্থ হয়েছে।",
+                        statusMessage = null,
+                    )
+                }
+                postMessage("Google Drive ব্যাকআপ ব্যর্থ হয়েছে")
+            }
+        }
+    }
+
+    fun restoreFromGoogleDrive(activity: Activity, file: DriveBackupFile) {
+        val token = _driveState.value.accessToken
+        if (token.isNullOrBlank()) {
+            connectGoogleDrive(activity) { restoreFromGoogleDrive(activity, file) }
+            return
+        }
+        viewModelScope.launch {
+            _driveState.update { it.copy(isBusy = true, errorMessage = null, statusMessage = "Google Drive থেকে ডাউনলোড ও যাচাই হচ্ছে...") }
+            try {
+                val json = driveManager.downloadBackup(token, file.id).getOrThrow()
+                val parsed = BackupSerializer.parseAndVerify(json).getOrThrow()
+                repository.restoreFromVerifiedBackup(parsed, "Google Drive: ${file.name}")
+                _driveState.update {
+                    it.copy(
+                        isBusy = false,
+                        statusMessage = "সফলভাবে ${BanglaFormat.formatInteger(parsed.recordCount)}টি রেকর্ড রিস্টোর হয়েছে!",
+                        errorMessage = null,
+                    )
+                }
+                postMessage("Google Drive থেকে সব হিসাব রিস্টোর হয়েছে!")
+            } catch (e: Exception) {
+                _driveState.update {
+                    it.copy(isBusy = false, errorMessage = "রিস্টোর ব্যর্থ: ${e.message}", statusMessage = null)
+                }
+            }
+        }
+    }
+
+    fun deleteDriveBackup(activity: Activity, file: DriveBackupFile) {
+        val token = _driveState.value.accessToken ?: return
+        viewModelScope.launch {
+            _driveState.update { it.copy(isBusy = true) }
+            driveManager.deleteBackup(token, file.id).onSuccess {
+                val updated = _driveState.value.backups.filterNot { it.id == file.id }
+                _driveState.update { it.copy(isBusy = false, backups = updated, statusMessage = "Drive ব্যাকআপ মুছে ফেলা হয়েছে") }
+            }.onFailure { e ->
+                _driveState.update { it.copy(isBusy = false, errorMessage = e.message) }
+            }
+        }
+    }
+
+    /** Automatic daily snapshot (local always + Google Drive silently when already authorized). */
+    private suspend fun runDailyAutoBackupCheck() {
+        try {
+            val raw = repository.rawLedgerFlow.first()
+            if (!raw.autoBackupEnabled) return
+            val hasData = raw.clients.isNotEmpty() || raw.sales.isNotEmpty() || raw.companyPurchases.isNotEmpty()
+            if (!hasData) return
+            val elapsedMs = System.currentTimeMillis() - raw.lastBackupTime
+            val twentyFourHoursMs = 24L * 60L * 60L * 1000L
+            if (elapsedMs < twentyFourHoursMs) return
+
+            // Always create a verified internal daily backup
+            repository.createInternalBackupSnapshot("INTERNAL_AUTO")
+
+            // If Google Drive is silently authorized, also push daily backup to Drive appDataFolder
+            val silentToken = driveManager.trySilentToken()
+            if (!silentToken.isNullOrBlank()) {
+                val now = System.currentTimeMillis()
+                val latestRaw = repository.getRawSnapshotOnce()
+                val (json, checksum) = BackupSerializer.serialize(latestRaw, now)
+                val fileName = "dim_hisab_backup_auto_${BanglaFormat.dateKeyFromMillis(now)}.json"
+                driveManager.uploadBackup(silentToken, fileName, json, "AutoDaily|SHA:${checksum.take(12)}")
+                    .onSuccess { repository.recordDriveBackupSuccess(it.name, now) }
+            }
+        } catch (_: Exception) {
+            // Never disrupt app launch for background auto backup errors
+        }
+    }
+}
