@@ -22,6 +22,7 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.LocalShipping
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.ReceiptLong
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -91,6 +92,7 @@ fun CompanyPurchaseScreen(
         onDone: () -> Unit,
     ) -> Unit,
     onCancelPurchase: (CompanyPurchaseEntity) -> Unit,
+    onOpenPurchaseReceipt: (CompanyPurchaseEntity) -> Unit,
     onError: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -456,8 +458,18 @@ fun CompanyPurchaseScreen(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
-                            if (!p.isCancelled) {
-                                Row {
+                            Row {
+                                IconButton(
+                                    onClick = { onOpenPurchaseReceipt(p) },
+                                    modifier = Modifier.testTag("purchase_slip_btn_${p.id}"),
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.ReceiptLong,
+                                        contentDescription = "স্লিপ ইমেজ ডাউনলোড",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                    )
+                                }
+                                if (!p.isCancelled) {
                                     IconButton(
                                         onClick = { purchaseToEdit = p },
                                         modifier = Modifier.testTag("edit_purchase_${p.id}"),
@@ -624,6 +636,7 @@ fun CompanyPaymentScreen(
     isSaving: Boolean,
     onSavePayment: (dateKey: String, amount: Double, method: String, note: String, onDone: () -> Unit) -> Unit,
     onCancelPayment: (CompanyPaymentEntity) -> Unit,
+    onOpenPaymentReceipt: (CompanyPaymentEntity) -> Unit,
     onToggleAutoForward: (Boolean) -> Unit,
     onError: (String) -> Unit,
     modifier: Modifier = Modifier,
@@ -843,6 +856,16 @@ fun CompanyPaymentScreen(
                                 fontWeight = FontWeight.Bold,
                                 color = if (pay.isCancelled) MaterialTheme.colorScheme.onSurfaceVariant else ledgerColors.profit,
                             )
+                            IconButton(
+                                onClick = { onOpenPaymentReceipt(pay) },
+                                modifier = Modifier.testTag("company_pay_slip_btn_${pay.id}"),
+                            ) {
+                                Icon(
+                                    Icons.Rounded.ReceiptLong,
+                                    contentDescription = "স্লিপ ইমেজ ডাউনলোড",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                )
+                            }
                             if (!pay.isCancelled) {
                                 IconButton(onClick = { payToCancel = pay }) {
                                     Icon(Icons.Rounded.DeleteOutline, contentDescription = "পেমেন্ট বাতিল", tint = ledgerColors.due)

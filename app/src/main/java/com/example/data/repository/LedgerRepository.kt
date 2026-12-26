@@ -13,6 +13,7 @@ import com.example.data.local.ClientEntity
 import com.example.data.local.ClientPaymentEntity
 import com.example.data.local.CompanyPaymentEntity
 import com.example.data.local.CompanyPurchaseEntity
+import com.example.data.local.DefaultCategories
 import com.example.data.local.EggCategoryEntity
 import com.example.data.local.ExpenseEntity
 import com.example.data.local.SaleEntity
@@ -21,6 +22,7 @@ import com.example.data.local.SettingKeys
 import com.example.data.local.StockAdjustmentEntity
 import com.example.data.model.ComputedLedgerState
 import com.example.data.model.RawLedgerData
+import com.example.data.model.SaleWithItems
 import com.example.util.BanglaFormat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -204,7 +206,7 @@ class LedgerRepository(
         forwardToCompany: Boolean = false,
         note: String,
         idempotencyId: String,
-    ): SaleEntity {
+    ): SaleWithItems {
         val validLines = lines.filter { it.quantity > 0 }
         require(validLines.isNotEmpty()) { "অন্তত একটি ডিমের পরিমাণ লিখুন।" }
         require(laborBill >= 0.0) { "লেবার বিল ঋণাত্মক হতে পারবে না।" }
@@ -287,7 +289,7 @@ class LedgerRepository(
                 }
             }
             val laborPart = if (laborBill > 0.0) ", লেবার বিল ${BanglaFormat.formatTaka(laborBill)}" else ""
-            val payPart = if (paidNow > 0.0) ", জমা ${BanglaFormat.formatTaka(paidNow)}" else ""
+            val payPart = if (paidNow > 0.0) ", জমা ${BanglaFormat.formatTaka(paidNow)}" else ", বাকি"
             logAudit(
                 "SALE_ADD",
                 "SALE",
@@ -295,7 +297,15 @@ class LedgerRepository(
                 "বিক্রি এন্ট্রি (${sale.txCode}): ${client.name}, মোট ${BanglaFormat.formatTaka(totalAmount)}$laborPart$payPart",
             )
         }
-        return sale
+        return SaleWithItems(
+            sale = sale,
+            clientName = client.name,
+            items = saleItems,
+            calculatedCost = totalCost,
+            calculatedProfit = eggTotal - totalCost,
+            paidAtSale = paidNow,
+            paymentMethodAtSale = if (paidNow > 0.0) paymentMethod else null,
+        )
     }
 
     suspend fun cancelSale(sale: SaleEntity, reason: String = "ভুল এন্ট্রি বাতিল") {
@@ -308,11 +318,26 @@ class LedgerRepository(
                     updatedAt = System.currentTimeMillis(),
                 )
             )
+            // Also cancel any instant cash/partial payment created alongside this sale (and its company forward)
+            val linkedPayments = dao.getActiveClientPaymentsByNotePattern(
+                clientId = sale.clientId,
+                notePattern = "%বিক্রির সাথে জমা (${sale.txCode})%",
+            )
+            var cancelledPayCount = 0
+            linkedPayments.forEach { pay ->
+                dao.updateClientPayment(pay.copy(isCancelled = true))
+                cancelledPayCount++
+                val compPay = dao.getLinkedCompanyPaymentByClientPayment(pay.id)
+                if (compPay != null && !compPay.isCancelled) {
+                    dao.updateCompanyPayment(compPay.copy(isCancelled = true))
+                }
+            }
+            val extra = if (cancelledPayCount > 0) " (সংযুক্ত জমা ও কোম্পানি পেমেন্টসহ)" else ""
             logAudit(
                 "SALE_CANCEL",
                 "SALE",
                 sale.id,
-                "বিক্রি বাতিল (${sale.txCode}): ${BanglaFormat.formatTaka(sale.totalAmount)} — $reason",
+                "বিক্রি বাতিল$extra (${sale.txCode}): ${BanglaFormat.formatTaka(sale.totalAmount)} — $reason",
             )
         }
     }
@@ -326,7 +351,7 @@ class LedgerRepository(
         note: String,
         forwardToCompany: Boolean,
         idempotencyId: String,
-    ) {
+    ): ClientPaymentEntity {
         require(amount > 0.0) { "টাকার পরিমাণ শূন্যের বেশি হতে হবে।" }
         val client = dao.getClientById(clientId) ?: error("ক্লায়েন্ট পাওয়া যায়নি।")
         val now = System.currentTimeMillis()
@@ -376,6 +401,7 @@ class LedgerRepository(
                 )
             }
         }
+        return payment
     }
 
     suspend fun cancelClientPayment(payment: ClientPaymentEntity) {
@@ -467,7 +493,7 @@ class LedgerRepository(
         paidNow: Double,
         paymentMethod: String,
         note: String,
-    ) {
+    ): List<CompanyPurchaseEntity> {
         val validLines = lines.filter { it.quantity > 0 }
         require(validLines.isNotEmpty()) { "অন্তত একটি ডিমের পরিমাণ লিখুন।" }
         validLines.forEach {
@@ -481,6 +507,7 @@ class LedgerRepository(
         val cleanCompany = companyName.trim().ifBlank { "মূল সরবরাহকারী কোম্পানি" }
         val now = System.currentTimeMillis()
         val dateMillis = BanglaFormat.millisFromDateKey(dateKey)
+        val created = mutableListOf<CompanyPurchaseEntity>()
 
         db.withTransaction {
             dao.upsertSetting(AppSettingEntity(SettingKeys.COMPANY_NAME, cleanCompany))
@@ -509,6 +536,7 @@ class LedgerRepository(
                     createdAt = now + idx,
                 )
                 dao.insertCompanyPurchase(purchase)
+                created.add(purchase)
 
                 // Keep category's latest editable buy price updated when edited inline
                 if (line.category.defaultBuyPrice != line.unitBuyPrice) {
@@ -542,6 +570,7 @@ class LedgerRepository(
                 "কোম্পানি ক্রয় (${BanglaFormat.formatInteger(validLines.size)} ক্যাটাগরি, ${BanglaFormat.formatInteger(totalEggs)} পিস): মোট ${BanglaFormat.formatTaka(grandTotal)}$laborPart, পরিশোধ ${BanglaFormat.formatTaka(paidNow.coerceAtMost(grandTotal))}",
             )
         }
+        return created
     }
 
     suspend fun updateCompanyPurchase(
@@ -634,7 +663,7 @@ class LedgerRepository(
         method: String,
         note: String,
         idempotencyId: String,
-    ) {
+    ): CompanyPaymentEntity {
         require(amount > 0.0) { "টাকার পরিমাণ শূন্যের বেশি হতে হবে।" }
         val payment = CompanyPaymentEntity(
             id = idempotencyId,
@@ -657,6 +686,7 @@ class LedgerRepository(
                 "কোম্পানিকে পরিশোধ (${payment.txCode}): ${BanglaFormat.formatTaka(amount)}",
             )
         }
+        return payment
     }
 
     suspend fun cancelCompanyPayment(payment: CompanyPaymentEntity) {
@@ -829,6 +859,8 @@ class LedgerRepository(
 
             // Restore in parent-first order
             dao.upsertCategories(backup.categories)
+            // Ensure newly added default categories (like ভেরি স্মল) exist after restoring older backups
+            dao.insertCategoriesIgnore(DefaultCategories.all)
             dao.insertClients(backup.clients)
             dao.replaceSales(backup.sales)
             dao.insertSaleItems(backup.saleItems)

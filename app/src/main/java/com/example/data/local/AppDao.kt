@@ -19,6 +19,9 @@ interface AppDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertCategories(categories: List<EggCategoryEntity>)
 
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertCategoriesIgnore(categories: List<EggCategoryEntity>)
+
     @Update
     suspend fun updateCategory(category: EggCategoryEntity)
 
@@ -81,6 +84,9 @@ interface AppDao {
 
     @Update
     suspend fun updateClientPayment(payment: ClientPaymentEntity)
+
+    @Query("SELECT * FROM client_payments WHERE clientId = :clientId AND isCancelled = 0 AND note LIKE :notePattern")
+    suspend fun getActiveClientPaymentsByNotePattern(clientId: String, notePattern: String): List<ClientPaymentEntity>
 
     // Company Purchases
     @Query("SELECT * FROM company_purchases ORDER BY dateKey DESC, createdAt DESC")

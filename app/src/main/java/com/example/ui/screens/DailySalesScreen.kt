@@ -19,8 +19,12 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Payments
 import androidx.compose.material.icons.rounded.PointOfSale
+import androidx.compose.material.icons.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -56,8 +60,12 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.data.local.EggSector
 import com.example.data.local.PaymentMethod
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import com.example.data.local.SaleEntity
 import com.example.data.model.ComputedLedgerState
+import com.example.data.model.SaleWithItems
 import com.example.data.repository.SaleLineInput
 import com.example.ui.components.CancelledBadge
 import com.example.ui.components.ConfirmActionDialog
@@ -92,6 +100,7 @@ fun DailySalesScreen(
         onDone: () -> Unit,
     ) -> Unit,
     onCancelSale: (SaleEntity) -> Unit,
+    onOpenSaleReceipt: (SaleWithItems) -> Unit,
     onQuickAddClient: (name: String, phone: String, address: String, onDone: (String) -> Unit) -> Unit,
     onError: (String) -> Unit,
     modifier: Modifier = Modifier,
@@ -104,7 +113,9 @@ fun DailySalesScreen(
     var dateKey by remember { mutableStateOf(BanglaFormat.todayKey()) }
     var sector by remember { mutableStateOf(EggSector.REGULAR) }
     var laborBillText by remember { mutableStateOf("") }
+    var salePaymentMode by remember { mutableStateOf("CASH") } // CASH (নগদ) or DUE (বাকি)
     var paidNowText by remember { mutableStateOf("") }
+    var paidManuallyEdited by remember { mutableStateOf(false) }
     var paymentMethod by remember { mutableStateOf(PaymentMethod.CASH) }
     var forwardToCompany by remember(state.raw.autoForwardToCompany) {
         mutableStateOf(state.raw.autoForwardToCompany)
@@ -152,7 +163,10 @@ fun DailySalesScreen(
     val eggTotal = validDraftLines.sumOf { it.second * it.third }
     val laborBill = BanglaFormat.parseNumber(laborBillText).coerceAtLeast(0.0)
     val grandTotal = eggTotal + laborBill
-    val paidNow = BanglaFormat.parseNumber(paidNowText).coerceAtLeast(0.0)
+    val paidNow = when {
+        salePaymentMode == "CASH" && !paidManuallyEdited -> grandTotal
+        else -> BanglaFormat.parseNumber(paidNowText).coerceAtLeast(0.0)
+    }
     val billDiff = grandTotal - paidNow // > 0 means কম (বাকি), < 0 means বেশি (অগ্রিম)
     val previousBalance = selectedClientSummary?.totalDue ?: 0.0
     val projectedBalance = previousBalance + grandTotal - paidNow
@@ -185,6 +199,7 @@ fun DailySalesScreen(
             sectorCategories.forEach { qtyInputs[it.category.id] = "" }
             laborBillText = ""
             paidNowText = ""
+            paidManuallyEdited = false
             note = ""
         }
     }
@@ -480,18 +495,126 @@ fun DailySalesScreen(
                             .testTag("sale_labor_bill_input"),
                     )
 
-                    // Optional Instant Payment right at Sale Time (tracks advance or due automatically)
+                    // Payment Gateway Mode Toggle: নগদ (Cash) vs বাকি (Due)
+                    Text(
+                        text = "পেমেন্টের ধরন (নগদ / বাকি)",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                            .padding(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        val isCash = salePaymentMode == "CASH"
+                        Surface(
+                            modifier = Modifier
+                                .weight(1f)
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    salePaymentMode = "CASH"
+                                    paidManuallyEdited = false
+                                    paidNowText = ""
+                                }
+                                .testTag("sale_mode_cash_btn"),
+                            color = if (isCash) ledgerColors.profitContainer else Color.Transparent,
+                            border = if (isCash) BorderStroke(1.dp, ledgerColors.profit.copy(alpha = 0.5f)) else null,
+                            shape = RoundedCornerShape(10.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(vertical = 11.dp, horizontal = 8.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Payments,
+                                    contentDescription = null,
+                                    tint = if (isCash) ledgerColors.profit else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    "নগদ (Cash)",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = if (isCash) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (isCash) ledgerColors.profit else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+
+                        val isDue = salePaymentMode == "DUE"
+                        Surface(
+                            modifier = Modifier
+                                .weight(1f)
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    salePaymentMode = "DUE"
+                                    paidManuallyEdited = true
+                                    paidNowText = ""
+                                }
+                                .testTag("sale_mode_due_btn"),
+                            color = if (isDue) ledgerColors.dueContainer else Color.Transparent,
+                            border = if (isDue) BorderStroke(1.dp, ledgerColors.due.copy(alpha = 0.5f)) else null,
+                            shape = RoundedCornerShape(10.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(vertical = 11.dp, horizontal = 8.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(
+                                    Icons.Rounded.ReceiptLong,
+                                    contentDescription = null,
+                                    tint = if (isDue) ledgerColors.due else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    "বাকি (Due)",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = if (isDue) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (isDue) ledgerColors.due else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+
+                    // Instant Payment Input (auto-synced to grandTotal in CASH mode unless edited)
+                    val displayPaidText = if (salePaymentMode == "CASH" && !paidManuallyEdited && grandTotal > 0) {
+                        BanglaFormat.formatDecimalPlain(grandTotal)
+                    } else {
+                        paidNowText
+                    }
                     OutlinedTextField(
-                        value = paidNowText,
-                        onValueChange = { paidNowText = it },
-                        label = { Text("এখন জমা / পরিশোধ (৳) — অগ্রিম বা বাকি হিসাবসহ") },
-                        placeholder = { Text("০ (ফাঁকা রাখলে পুরোটা বাকি)") },
+                        value = displayPaidText,
+                        onValueChange = {
+                            paidManuallyEdited = true
+                            paidNowText = it
+                        },
+                        label = {
+                            Text(
+                                if (salePaymentMode == "CASH") "নগদ জমা (৳) — চাইলে আংশিক/অগ্রিম লিখুন"
+                                else "আংশিক জমা (৳) — ফাঁকা রাখলে পুরোটা বাকি"
+                            )
+                        },
+                        placeholder = { Text(if (salePaymentMode == "CASH") "সম্পূর্ণ বিল নগদ" else "০ (সম্পূর্ণ বাকি)") },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         textStyle = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
                         trailingIcon = {
                             if (grandTotal > 0) {
-                                TextButton(onClick = { paidNowText = BanglaFormat.formatDecimalPlain(grandTotal) }) {
+                                TextButton(onClick = {
+                                    salePaymentMode = "CASH"
+                                    paidManuallyEdited = false
+                                    paidNowText = ""
+                                }) {
                                     Text("সম্পূর্ণ")
                                 }
                             }
@@ -502,7 +625,7 @@ fun DailySalesScreen(
                     )
 
                     if (paidNow > 0) {
-                        Text("পেমেন্টের মাধ্যম", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                        Text("পেমেন্ট মাধ্যম", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
                         PaymentMethodChips(selectedMethod = paymentMethod, onSelect = { paymentMethod = it })
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -678,13 +801,25 @@ fun DailySalesScreen(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
-                            if (!s.isCancelled) {
-                                IconButton(onClick = { saleToCancel = s }) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                IconButton(
+                                    onClick = { onOpenSaleReceipt(saleWithItems) },
+                                    modifier = Modifier.testTag("sale_slip_btn_${s.id}"),
+                                ) {
                                     Icon(
-                                        imageVector = Icons.Rounded.DeleteOutline,
-                                        contentDescription = "বিক্রি বাতিল করুন",
-                                        tint = ledgerColors.due,
+                                        imageVector = Icons.Rounded.ReceiptLong,
+                                        contentDescription = "স্লিপ ইমেজ ডাউনলোড",
+                                        tint = MaterialTheme.colorScheme.primary,
                                     )
+                                }
+                                if (!s.isCancelled) {
+                                    IconButton(onClick = { saleToCancel = s }) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.DeleteOutline,
+                                            contentDescription = "বিক্রি বাতিল করুন",
+                                            tint = ledgerColors.due,
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -706,9 +841,47 @@ fun DailySalesScreen(
                             )
                         }
 
+                        if (!s.isCancelled) {
+                            val (statusBg, statusFg) = when {
+                                saleWithItems.paidAtSale <= 0.5 -> ledgerColors.dueContainer to ledgerColors.due
+                                saleWithItems.dueAtSale > 0.5 -> ledgerColors.warningContainer to ledgerColors.warning
+                                else -> ledgerColors.profitContainer to ledgerColors.profit
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Surface(color = statusBg, shape = RoundedCornerShape(8.dp)) {
+                                    Text(
+                                        text = saleWithItems.paymentStatusBn,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = statusFg,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                    )
+                                }
+                                if (saleWithItems.paidAtSale > 0.5) {
+                                    Text(
+                                        text = "জমা: ${BanglaFormat.formatTaka(saleWithItems.paidAtSale)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = ledgerColors.profit,
+                                    )
+                                }
+                                if (saleWithItems.dueAtSale > 0.5) {
+                                    Text(
+                                        text = "বাকি: ${BanglaFormat.formatTaka(saleWithItems.dueAtSale)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = ledgerColors.due,
+                                    )
+                                }
+                            }
+                        }
+
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
                                 text = "মোট: ${BanglaFormat.formatTaka(s.totalAmount)}",

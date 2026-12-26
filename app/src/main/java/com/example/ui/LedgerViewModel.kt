@@ -23,11 +23,15 @@ import com.example.data.local.ExpenseEntity
 import com.example.data.local.SaleEntity
 import com.example.data.local.SettingKeys
 import com.example.data.local.StockAdjustmentEntity
+import com.example.data.engine.BusinessCalculator
 import com.example.data.model.ClientSummary
 import com.example.data.model.ComputedLedgerState
+import com.example.data.model.SaleWithItems
 import com.example.data.repository.LedgerRepository
 import com.example.data.repository.PurchaseLineInput
 import com.example.data.repository.SaleLineInput
+import com.example.export.ReceiptImageGenerator
+import com.example.export.ReceiptSlipData
 import com.example.util.BanglaFormat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -85,6 +89,9 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
     private val _isSaving = MutableStateFlow(false)
     val isSaving: StateFlow<Boolean> = _isSaving.asStateFlow()
 
+    private val _activeReceiptSlip = MutableStateFlow<ReceiptSlipData?>(null)
+    val activeReceiptSlip: StateFlow<ReceiptSlipData?> = _activeReceiptSlip.asStateFlow()
+
     private val _snackbarEvents = MutableSharedFlow<String>(extraBufferCapacity = 10)
     val snackbarEvents: SharedFlow<String> = _snackbarEvents.asSharedFlow()
 
@@ -140,6 +147,37 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
 
     fun postMessage(msg: String) {
         _snackbarEvents.tryEmit(msg)
+    }
+
+    fun dismissReceiptSlip() {
+        _activeReceiptSlip.value = null
+    }
+
+    fun openSaleReceipt(saleWithItems: SaleWithItems) {
+        val current = ledgerState.value
+        val clientSum = current.clientSummaryById(saleWithItems.sale.clientId)
+        _activeReceiptSlip.value = ReceiptImageGenerator.fromSale(current.raw, saleWithItems, clientSum)
+    }
+
+    fun openClientPaymentReceipt(payment: ClientPaymentEntity) {
+        val current = ledgerState.value
+        val clientSum = current.clientSummaryById(payment.clientId)
+        val clientName = clientSum?.client?.name ?: "অজানা ক্লায়েন্ট"
+        _activeReceiptSlip.value = ReceiptImageGenerator.fromClientPayment(current.raw, payment, clientName, clientSum)
+    }
+
+    fun openCompanyPurchaseReceipt(purchase: CompanyPurchaseEntity) {
+        val current = ledgerState.value
+        _activeReceiptSlip.value = ReceiptImageGenerator.fromCompanyPurchase(
+            current.raw, purchase, current.companySummary.totalDueAmount
+        )
+    }
+
+    fun openCompanyPaymentReceipt(payment: CompanyPaymentEntity) {
+        val current = ledgerState.value
+        _activeReceiptSlip.value = ReceiptImageGenerator.fromCompanyPayment(
+            current.raw, payment, current.companySummary.totalDueAmount
+        )
     }
 
     private fun runAction(
@@ -212,13 +250,12 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
         onDone: () -> Unit = {},
     ) {
         val idempotencyId = "SL-${UUID.randomUUID()}"
-        val msg = if (paidNow > 0.0) {
-            "বিক্রি, লেবার বিল ও জমার হিসাব আপডেট হয়েছে"
-        } else {
-            "বিক্রির হিসাব সফলভাবে সংরক্ষিত হয়েছে"
+        val msg = when {
+            paidNow <= 0.0 -> "বাকি বিক্রি সংরক্ষিত হয়েছে — রসিদ ইমেজ তৈরি হয়েছে"
+            else -> "বিক্রি ও জমার হিসাব আপডেট হয়েছে — রসিদ ইমেজ তৈরি হয়েছে"
         }
         runAction(msg, onDone) {
-            repository.addSale(
+            val saved = repository.addSale(
                 clientId = clientId,
                 dateKey = dateKey,
                 sector = sector,
@@ -230,6 +267,11 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
                 note = note,
                 idempotencyId = idempotencyId,
             )
+            val freshRaw = repository.getRawSnapshotOnce()
+            val freshState = BusinessCalculator.compute(freshRaw)
+            val freshSale = freshState.salesWithItems.find { it.sale.id == saved.sale.id } ?: saved
+            val freshClient = freshState.clientSummaryById(clientId)
+            _activeReceiptSlip.value = ReceiptImageGenerator.fromSale(freshRaw, freshSale, freshClient)
         }
     }
 
@@ -254,7 +296,13 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
             "টাকা জমা সংরক্ষিত হয়েছে, বকেয়া আপডেট হয়েছে"
         }
         runAction(msg, onDone) {
-            repository.addClientPayment(clientId, dateKey, amount, method, note, forwardToCompany, idempotencyId)
+            val saved = repository.addClientPayment(clientId, dateKey, amount, method, note, forwardToCompany, idempotencyId)
+            val freshRaw = repository.getRawSnapshotOnce()
+            val freshState = BusinessCalculator.compute(freshRaw)
+            val freshClient = freshState.clientSummaryById(clientId)
+            _activeReceiptSlip.value = ReceiptImageGenerator.fromClientPayment(
+                freshRaw, saved, freshClient?.client?.name ?: "অজানা ক্লায়েন্ট", freshClient
+            )
         }
     }
 
@@ -292,7 +340,16 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
         note: String,
         onDone: () -> Unit = {},
     ) = runAction("সব ডিমের ক্রয় হিসাব ও কোম্পানির পাওনা আপডেট হয়েছে", onDone) {
-        repository.addBulkCompanyPurchases(companyName, dateKey, lines, laborBill, paidNow, method, note)
+        val created = repository.addBulkCompanyPurchases(companyName, dateKey, lines, laborBill, paidNow, method, note)
+        if (created.isNotEmpty()) {
+            val freshRaw = repository.getRawSnapshotOnce()
+            val freshState = BusinessCalculator.compute(freshRaw)
+            _activeReceiptSlip.value = if (created.size == 1) {
+                ReceiptImageGenerator.fromCompanyPurchase(freshRaw, created.first(), freshState.companySummary.totalDueAmount)
+            } else {
+                ReceiptImageGenerator.fromBulkCompanyPurchases(freshRaw, created, freshState.companySummary.totalDueAmount)
+            }
+        }
     }
 
     fun updateCompanyPurchase(
@@ -330,7 +387,12 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
     ) {
         val idempotencyId = "KP-${UUID.randomUUID()}"
         runAction("কোম্পানির পরিশোধ সংরক্ষিত হয়েছে", onDone) {
-            repository.addCompanyPayment(dateKey, amount, method, note, idempotencyId)
+            val saved = repository.addCompanyPayment(dateKey, amount, method, note, idempotencyId)
+            val freshRaw = repository.getRawSnapshotOnce()
+            val freshState = BusinessCalculator.compute(freshRaw)
+            _activeReceiptSlip.value = ReceiptImageGenerator.fromCompanyPayment(
+                freshRaw, saved, freshState.companySummary.totalDueAmount
+            )
         }
     }
 

@@ -20,6 +20,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Payments
+import androidx.compose.material.icons.rounded.ReceiptLong
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -70,6 +71,7 @@ fun ClientPaymentScreen(
     isSaving: Boolean,
     onSavePayment: (clientId: String, dateKey: String, amount: Double, method: String, note: String, forwardToCompany: Boolean, onDone: () -> Unit) -> Unit,
     onCancelPayment: (ClientPaymentEntity) -> Unit,
+    onOpenPaymentReceipt: (ClientPaymentEntity) -> Unit,
     onError: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -400,6 +402,16 @@ fun ClientPaymentScreen(
                                 fontWeight = FontWeight.Bold,
                                 color = if (pay.isCancelled) MaterialTheme.colorScheme.onSurfaceVariant else ledgerColors.profit,
                             )
+                            IconButton(
+                                onClick = { onOpenPaymentReceipt(pay) },
+                                modifier = Modifier.testTag("payment_slip_btn_${pay.id}"),
+                            ) {
+                                Icon(
+                                    Icons.Rounded.ReceiptLong,
+                                    contentDescription = "স্লিপ ইমেজ ডাউনলোড",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                )
+                            }
                             if (!pay.isCancelled) {
                                 IconButton(onClick = { paymentToCancel = pay }) {
                                     Icon(Icons.Rounded.DeleteOutline, contentDescription = "পেমেন্ট বাতিল", tint = ledgerColors.due)

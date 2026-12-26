@@ -232,4 +232,66 @@ class BusinessCalculatorTest {
         org.junit.Assert.assertTrue(csv.contains("SL-1"))
         org.junit.Assert.assertTrue(csv.contains("PM-1"))
     }
+
+    @Test
+    fun verySmallCategoryAndCashDueAccountingAndReportProfit_areExact() {
+        val verySmall = DefaultCategories.all.find { it.id == "reg_very_small" }
+        org.junit.Assert.assertNotNull(verySmall)
+        assertEquals(EggSector.REGULAR, verySmall!!.sector)
+        assertEquals("ভেরি স্মল", verySmall.nameBn)
+
+        val raw = RawLedgerData(
+            categories = DefaultCategories.all,
+            clients = listOf(ClientEntity("c1", "রফিক"), ClientEntity("c2", "হাসান")),
+            companyPurchases = listOf(
+                CompanyPurchaseEntity("p1", "CP-1", "কোম্পানি", 1L, "2026-12-25", "reg_very_small", "ভেরি স্মল", EggSector.REGULAR, 500, 5.0, 2500.0, 0.0, createdAt = 1L),
+            ),
+            sales = listOf(
+                // Old credit sale on Dec 25: 1000
+                SaleEntity("s0", "SL-OLD", "c1", 1L, "2026-12-25", EggSector.REGULAR, 1000.0, 500.0, createdAt = 2L),
+                // Today cash sale: 200 eggs @ 7 = 1400 + labor 100 = 1500, paid 1500 in full
+                SaleEntity("s1", "SL-CASH", "c1", 2L, "2026-12-26", EggSector.REGULAR, 1500.0, 1000.0, laborBill = 100.0, createdAt = 3L),
+                // Today credit sale: 100 eggs @ 7 = 700, paid 200 -> 500 due
+                SaleEntity("s2", "SL-DUE", "c2", 2L, "2026-12-26", EggSector.REGULAR, 700.0, 500.0, createdAt = 4L),
+            ),
+            saleItems = listOf(
+                SaleItemEntity(1L, "s0", "reg_very_small", "ভেরি স্মল", 100, 10.0, 5.0, 1000.0, 500.0),
+                SaleItemEntity(2L, "s1", "reg_very_small", "ভেরি স্মল", 200, 7.0, 5.0, 1400.0, 1000.0),
+                SaleItemEntity(3L, "s2", "reg_very_small", "ভেরি স্মল", 100, 7.0, 5.0, 700.0, 500.0),
+            ),
+            clientPayments = listOf(
+                // Old due collection today (1000) — must NOT erase today's 500 credit sale!
+                ClientPaymentEntity("pm0", "PM-0", "c1", 2L, "2026-12-26", 1000.0, PaymentMethod.CASH, note = "আগের বাকি", createdAt = 5L),
+                // Instant full cash payment for s1
+                ClientPaymentEntity("pm1", "PM-1", "c1", 2L, "2026-12-26", 1500.0, PaymentMethod.CASH, note = "বিক্রির সাথে জমা (SL-CASH)", createdAt = 6L),
+                // Instant partial payment for s2
+                ClientPaymentEntity("pm2", "PM-2", "c2", 2L, "2026-12-26", 200.0, PaymentMethod.BKASH, note = "বিক্রির সাথে জমা (SL-DUE)", createdAt = 7L),
+            ),
+        )
+
+        val state = BusinessCalculator.compute(raw, todayKey = "2026-12-26")
+        assertEquals(2200.0, state.dashboard.todaySales, 0.001)
+        assertEquals(2700.0, state.dashboard.todayCollected, 0.001)
+        // Only s2's unpaid 500 is today's due!
+        assertEquals(500.0, state.dashboard.todayDue, 0.001)
+
+        val sCash = state.salesWithItems.first { it.sale.id == "s1" }
+        assertEquals("নগদ পরিশোধ", sCash.paymentStatusBn)
+        assertEquals(1500.0, sCash.paidAtSale, 0.001)
+        assertEquals(0.0, sCash.dueAtSale, 0.001)
+
+        val sDue = state.salesWithItems.first { it.sale.id == "s2" }
+        assertEquals("নগদ + বাকি", sDue.paymentStatusBn)
+        assertEquals(200.0, sDue.paidAtSale, 0.001)
+        assertEquals(500.0, sDue.dueAtSale, 0.001)
+
+        // Stock of reg_very_small: 500 - 100 - 200 - 100 = 100
+        assertEquals(100, state.categoryStateById("reg_very_small")!!.currentStockQty)
+
+        // Report gross profit for today MUST exclude laborBill (100): (1400-1000) + (700-500) = 600
+        val report = BusinessCalculator.buildReport(state, "আজকের রিপোর্ট", "2026-12-26", "2026-12-26")
+        assertEquals(600.0, report.totalGrossProfit, 0.001)
+        assertEquals(600.0, report.netProfit, 0.001)
+        assertEquals(state.dashboard.todayProfit, report.netProfit, 0.001)
+    }
 }

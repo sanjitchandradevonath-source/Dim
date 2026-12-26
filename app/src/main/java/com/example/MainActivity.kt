@@ -64,6 +64,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.ui.AppScreen
 import com.example.ui.LedgerViewModel
+import com.example.ui.components.ReceiptSlipDialog
 import com.example.ui.screens.BackupScreen
 import com.example.ui.screens.ClientPaymentScreen
 import com.example.ui.screens.ClientsScreen
@@ -105,6 +106,7 @@ fun DimHisabApp(
     val preselectedPaymentClientId by viewModel.preselectedPaymentClientId.collectAsStateWithLifecycle()
     val driveState by viewModel.driveState.collectAsStateWithLifecycle()
     val isSaving by viewModel.isSaving.collectAsStateWithLifecycle()
+    val activeReceiptSlip by viewModel.activeReceiptSlip.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
     val drawerState = rememberDrawerState(DrawerValue.Closed)
@@ -332,6 +334,7 @@ fun DimHisabApp(
                             isSaving = isSaving,
                             onSaveSale = viewModel::saveSale,
                             onCancelSale = viewModel::cancelSale,
+                            onOpenSaleReceipt = viewModel::openSaleReceipt,
                             onQuickAddClient = { name, phone, addr, onDone ->
                                 viewModel.addClient(name, phone, addr) { created -> onDone(created.id) }
                             },
@@ -351,6 +354,8 @@ fun DimHisabApp(
                             onToggleArchive = viewModel::toggleClientArchive,
                             onStartSaleForClient = viewModel::startSaleForClient,
                             onStartPaymentForClient = viewModel::startPaymentForClient,
+                            onOpenSaleReceipt = viewModel::openSaleReceipt,
+                            onOpenPaymentReceipt = viewModel::openClientPaymentReceipt,
                             onUploadStatementToDrive = viewModel::uploadClientStatementToDrive,
                             onOpenBackupScreen = { viewModel.navigateTo(AppScreen.BACKUP) },
                             onMessage = viewModel::postMessage,
@@ -363,6 +368,7 @@ fun DimHisabApp(
                             isSaving = isSaving,
                             onSavePayment = viewModel::saveClientPayment,
                             onCancelPayment = viewModel::cancelClientPayment,
+                            onOpenPaymentReceipt = viewModel::openClientPaymentReceipt,
                             onError = viewModel::postMessage,
                             modifier = contentModifier,
                         )
@@ -372,6 +378,7 @@ fun DimHisabApp(
                             onSaveBulkPurchases = viewModel::saveBulkCompanyPurchases,
                             onUpdatePurchase = viewModel::updateCompanyPurchase,
                             onCancelPurchase = viewModel::cancelCompanyPurchase,
+                            onOpenPurchaseReceipt = viewModel::openCompanyPurchaseReceipt,
                             onError = viewModel::postMessage,
                             modifier = contentModifier,
                         )
@@ -380,6 +387,7 @@ fun DimHisabApp(
                             isSaving = isSaving,
                             onSavePayment = viewModel::saveCompanyPayment,
                             onCancelPayment = viewModel::cancelCompanyPayment,
+                            onOpenPaymentReceipt = viewModel::openCompanyPaymentReceipt,
                             onToggleAutoForward = viewModel::setAutoForwardToCompany,
                             onError = viewModel::postMessage,
                             modifier = contentModifier,
@@ -448,5 +456,13 @@ fun DimHisabApp(
                 }
             }
         }
+    }
+
+    activeReceiptSlip?.let { slip ->
+        ReceiptSlipDialog(
+            slip = slip,
+            onMessage = viewModel::postMessage,
+            onDismiss = viewModel::dismissReceiptSlip,
+        )
     }
 }

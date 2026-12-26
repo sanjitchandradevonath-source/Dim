@@ -262,13 +262,14 @@ object DefaultCategories {
         EggCategoryEntity("reg_good", EggSector.REGULAR, "গুড", 10.0, 1, 200, 8.0),
         EggCategoryEntity("reg_mc", EggSector.REGULAR, "এমসি", 9.0, 2, 150, 7.5),
         EggCategoryEntity("reg_small", EggSector.REGULAR, "স্মল", 8.0, 3, 100, 6.5),
-        EggCategoryEntity("reg_big", EggSector.REGULAR, "বিগ", 11.0, 4, 100, 9.0),
-        EggCategoryEntity("reg_crack", EggSector.REGULAR, "ক্রাক", 5.0, 5, 50, 3.5),
+        EggCategoryEntity("reg_very_small", EggSector.REGULAR, "ভেরি স্মল", 7.0, 4, 100, 5.5),
+        EggCategoryEntity("reg_big", EggSector.REGULAR, "বিগ", 11.0, 5, 100, 9.0),
+        EggCategoryEntity("reg_crack", EggSector.REGULAR, "ক্রাক", 5.0, 6, 50, 3.5),
         // B. হ্যাচিং ডিম
-        EggCategoryEntity("hat_big", EggSector.HATCHING, "বিগ ডিম", 15.0, 6, 100, 12.0),
-        EggCategoryEntity("hat_medium", EggSector.HATCHING, "মিডিয়াম ডিম", 13.0, 7, 100, 10.5),
-        EggCategoryEntity("hat_small", EggSector.HATCHING, "স্মল ডিম", 11.0, 8, 80, 9.0),
-        EggCategoryEntity("hat_crack", EggSector.HATCHING, "ক্রাক ডিম", 6.0, 9, 40, 4.0),
+        EggCategoryEntity("hat_big", EggSector.HATCHING, "বিগ ডিম", 15.0, 7, 100, 12.0),
+        EggCategoryEntity("hat_medium", EggSector.HATCHING, "মিডিয়াম ডিম", 13.0, 8, 100, 10.5),
+        EggCategoryEntity("hat_small", EggSector.HATCHING, "স্মল ডিম", 11.0, 9, 80, 9.0),
+        EggCategoryEntity("hat_crack", EggSector.HATCHING, "ক্রাক ডিম", 6.0, 10, 40, 4.0),
     )
 
     val defaultSettings: List<AppSettingEntity> = listOf(

@@ -46,7 +46,20 @@ data class SaleWithItems(
     val items: List<SaleItemEntity>,
     val calculatedCost: Double,
     val calculatedProfit: Double,
-)
+    val paidAtSale: Double = 0.0,
+    val paymentMethodAtSale: String? = null,
+) {
+    val dueAtSale: Double get() = (sale.totalAmount - paidAtSale).coerceAtLeast(0.0)
+    val advanceAtSale: Double get() = (paidAtSale - sale.totalAmount).coerceAtLeast(0.0)
+    val isFullyPaid: Boolean get() = sale.totalAmount > 0.0 && dueAtSale <= 0.5
+    val paymentStatusBn: String
+        get() = when {
+            paidAtSale <= 0.5 -> "বাকি"
+            paidAtSale > sale.totalAmount + 0.5 -> "নগদ + অগ্রিম"
+            dueAtSale <= 0.5 -> "নগদ পরিশোধ"
+            else -> "নগদ + বাকি"
+        }
+}
 
 data class CategoryStockState(
     val category: EggCategoryEntity,
@@ -162,6 +175,7 @@ data class ComputedLedgerState(
     val companySummary: CompanySummary = CompanySummary("মূল সরবরাহকারী কোম্পানি", 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0, 0),
     val salesWithItems: List<SaleWithItems> = emptyList(),
     val saleItemCostMap: Map<Long, Double> = emptyMap(),
+    val adjustmentLossById: Map<String, Double> = emptyMap(),
 ) {
     fun categoryStateById(id: String): CategoryStockState? = categoryStates.find { it.category.id == id }
     fun clientSummaryById(id: String): ClientSummary? = clientSummaries.find { it.client.id == id }

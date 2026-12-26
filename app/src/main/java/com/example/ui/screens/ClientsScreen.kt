@@ -34,6 +34,7 @@ import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Payments
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.PointOfSale
+import androidx.compose.material.icons.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.TableChart
@@ -65,9 +66,11 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.local.ClientEntity
+import com.example.data.local.ClientPaymentEntity
 import com.example.data.local.PaymentMethod
 import com.example.data.model.ClientSummary
 import com.example.data.model.ComputedLedgerState
+import com.example.data.model.SaleWithItems
 import com.example.export.ReportExporter
 import com.example.ui.DriveUiState
 import com.example.ui.components.CancelledBadge
@@ -92,6 +95,8 @@ fun ClientsScreen(
     onToggleArchive: (client: ClientEntity, archive: Boolean) -> Unit,
     onStartSaleForClient: (String) -> Unit,
     onStartPaymentForClient: (String) -> Unit,
+    onOpenSaleReceipt: (SaleWithItems) -> Unit,
+    onOpenPaymentReceipt: (ClientPaymentEntity) -> Unit,
     onUploadStatementToDrive: (Activity, ClientSummary, File, String) -> Unit,
     onOpenBackupScreen: () -> Unit,
     onMessage: (String) -> Unit,
@@ -110,6 +115,8 @@ fun ClientsScreen(
                 onToggleArchive = onToggleArchive,
                 onStartSale = { onStartSaleForClient(selectedClientId) },
                 onStartPayment = { onStartPaymentForClient(selectedClientId) },
+                onOpenSaleReceipt = onOpenSaleReceipt,
+                onOpenPaymentReceipt = onOpenPaymentReceipt,
                 onUploadStatementToDrive = onUploadStatementToDrive,
                 onOpenBackupScreen = onOpenBackupScreen,
                 onMessage = onMessage,
@@ -311,6 +318,8 @@ private fun ClientDetailScreen(
     onToggleArchive: (client: ClientEntity, archive: Boolean) -> Unit,
     onStartSale: () -> Unit,
     onStartPayment: () -> Unit,
+    onOpenSaleReceipt: (SaleWithItems) -> Unit,
+    onOpenPaymentReceipt: (ClientPaymentEntity) -> Unit,
     onUploadStatementToDrive: (Activity, ClientSummary, File, String) -> Unit,
     onOpenBackupScreen: () -> Unit,
     onMessage: (String) -> Unit,
@@ -671,18 +680,39 @@ private fun ClientDetailScreen(
                             SectorBadge(sItem.sale.sector)
                             if (sItem.sale.isCancelled) CancelledBadge()
                         }
-                        Text(
-                            BanglaFormat.formatTaka(sItem.sale.totalAmount),
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                BanglaFormat.formatTaka(sItem.sale.totalAmount),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                            IconButton(
+                                onClick = { onOpenSaleReceipt(sItem) },
+                                modifier = Modifier.testTag("client_sale_slip_${sItem.sale.id}"),
+                            ) {
+                                Icon(
+                                    Icons.Rounded.ReceiptLong,
+                                    contentDescription = "স্লিপ ইমেজ ডাউনলোড",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                        }
                     }
                     Text(
                         sItem.items.joinToString(" • ") { "${it.categoryNameSnapshot}: ${BanglaFormat.formatInteger(it.quantity)}×${BanglaFormat.formatUnitPrice(it.unitSellPrice)}" },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    if (!sItem.sale.isCancelled) {
+                        Text(
+                            text = "${sItem.paymentStatusBn} • জমা: ${BanglaFormat.formatTaka(sItem.paidAtSale)}" +
+                                if (sItem.dueAtSale > 0.5) " • বাকি: ${BanglaFormat.formatTaka(sItem.dueAtSale)}" else "",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (sItem.dueAtSale > 0.5) ledgerColors.due else ledgerColors.profit,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
                     if (sItem.sale.laborBill > 0.0) {
                         Text(
                             "লেবার বিল: ${BanglaFormat.formatTaka(sItem.sale.laborBill)}",
@@ -715,7 +745,7 @@ private fun ClientDetailScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Column {
+                    Column(modifier = Modifier.weight(1f)) {
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                             Text(BanglaFormat.formatDateKey(pay.dateKey), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
                             if (pay.isCancelled) CancelledBadge()
@@ -726,12 +756,24 @@ private fun ClientDetailScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    Text(
-                        BanglaFormat.formatTaka(pay.amount),
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = ledgerColors.profit,
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            BanglaFormat.formatTaka(pay.amount),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = ledgerColors.profit,
+                        )
+                        IconButton(
+                            onClick = { onOpenPaymentReceipt(pay) },
+                            modifier = Modifier.testTag("client_pay_slip_${pay.id}"),
+                        ) {
+                            Icon(
+                                Icons.Rounded.ReceiptLong,
+                                contentDescription = "স্লিপ ইমেজ ডাউনলোড",
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                    }
                 }
             }
         }

@@ -44,6 +44,7 @@ object BusinessCalculator {
         class Adjustment(
             dateKey: String,
             createdAt: Long,
+            val adjustmentId: String,
             val quantityChange: Int,
         ) : LedgerEvent(dateKey, createdAt, 1)
 
@@ -79,6 +80,7 @@ object BusinessCalculator {
         val saleCostAccumulator = mutableMapOf<String, Double>()
         val categoryStates = mutableListOf<CategoryStockState>()
         val adjustmentLossByDate = mutableMapOf<String, Double>()
+        val adjustmentLossById = mutableMapOf<String, Double>()
         var allTimeDamageLoss = 0.0
 
         for (category in raw.categories.sortedBy { it.sortOrder }) {
@@ -93,7 +95,7 @@ object BusinessCalculator {
             activeAdjustments
                 .filter { it.categoryId == category.id }
                 .forEach { a ->
-                    events.add(LedgerEvent.Adjustment(a.dateKey, a.createdAt, a.quantityChange))
+                    events.add(LedgerEvent.Adjustment(a.dateKey, a.createdAt, a.id, a.quantityChange))
                 }
 
             raw.saleItems
@@ -142,6 +144,7 @@ object BusinessCalculator {
                             val loss = abs(ev.quantityChange) * avgUnitCost
                             totalCategoryDamageLoss += loss
                             adjustmentLossByDate[ev.dateKey] = (adjustmentLossByDate[ev.dateKey] ?: 0.0) + loss
+                            adjustmentLossById[ev.adjustmentId] = loss
                         }
                         runningQty += ev.quantityChange
                         totalAdjusted += ev.quantityChange
@@ -179,18 +182,33 @@ object BusinessCalculator {
             )
         }
 
+        // Match instant cash/partial payments recorded with each sale ("বিক্রির সাথে জমা (SL-...)")
+        val salePaymentAmountByTxCode = mutableMapOf<String, Double>()
+        val salePaymentMethodByTxCode = mutableMapOf<String, String>()
+        val saleTagRegex = Regex("""বিক্রির সাথে জমা \(([^)]+)\)""")
+        for (pay in activeClientPayments) {
+            val match = saleTagRegex.find(pay.note) ?: continue
+            val txCode = match.groupValues[1]
+            salePaymentAmountByTxCode[txCode] = (salePaymentAmountByTxCode[txCode] ?: 0.0) + pay.amount
+            salePaymentMethodByTxCode[txCode] = pay.method
+        }
+
         // Compose SaleWithItems (include cancelled ones too for audit trail display)
         val salesWithItems = raw.sales.map { sale ->
             val items = itemsBySaleId[sale.id].orEmpty()
             val cost = if (sale.isCancelled) 0.0 else (saleCostAccumulator[sale.id] ?: sale.totalCostAmount)
             val eggRevenue = (sale.totalAmount - sale.laborBill).coerceAtLeast(0.0)
             val profit = if (sale.isCancelled) 0.0 else (eggRevenue - cost)
+            val paidNow = if (sale.isCancelled) 0.0 else (salePaymentAmountByTxCode[sale.txCode] ?: 0.0)
+            val methodNow = if (sale.isCancelled) null else salePaymentMethodByTxCode[sale.txCode]
             SaleWithItems(
                 sale = sale,
                 clientName = clientNameMap[sale.clientId] ?: "অজানা ক্লায়েন্ট",
                 items = items,
                 calculatedCost = cost,
                 calculatedProfit = profit,
+                paidAtSale = paidNow,
+                paymentMethodAtSale = methodNow,
             )
         }
 
@@ -245,10 +263,12 @@ object BusinessCalculator {
 
         // Dashboard metrics
         val activeSalesWithItems = salesWithItems.filter { !it.sale.isCancelled }
-        val todaySales = activeSalesWithItems.filter { it.sale.dateKey == todayKey }.sumOf { it.sale.totalAmount }
+        val todaySalesWithItems = activeSalesWithItems.filter { it.sale.dateKey == todayKey }
+        val todaySales = todaySalesWithItems.sumOf { it.sale.totalAmount }
         val todayCollected = activeClientPayments.filter { it.dateKey == todayKey }.sumOf { it.amount }
-        val todayDue = (todaySales - todayCollected).coerceAtLeast(0.0)
-        val todayGrossProfit = activeSalesWithItems.filter { it.sale.dateKey == todayKey }.sumOf { it.calculatedProfit }
+        // Actual unpaid portion of today's sales so old-due collections don't erase today's credit sales
+        val todayDue = todaySalesWithItems.sumOf { it.dueAtSale }
+        val todayGrossProfit = todaySalesWithItems.sumOf { it.calculatedProfit }
         val todayExpenses = activeExpenses.filter { it.dateKey == todayKey }.sumOf { it.amount }
         val todayDamage = adjustmentLossByDate[todayKey] ?: 0.0
         val todayProfit = todayGrossProfit - todayExpenses - todayDamage
@@ -296,6 +316,7 @@ object BusinessCalculator {
             companySummary = companySummary,
             salesWithItems = salesWithItems,
             saleItemCostMap = saleItemCostMap,
+            adjustmentLossById = adjustmentLossById,
         )
     }
 
@@ -368,11 +389,14 @@ object BusinessCalculator {
         val totalSoldEggs = filteredSales.flatMap { it.items }.sumOf { it.quantity }
         val totalSalesAmount = filteredSales.sumOf { it.sale.totalAmount }
         val totalCostOfSold = filteredSales.sumOf { it.calculatedCost }
-        val totalGrossProfit = totalSalesAmount - totalCostOfSold
+        // Exclude pass-through labor bills from gross profit so Report matches Dashboard & P&L exactly
+        val totalGrossProfit = filteredSales.sumOf { it.calculatedProfit }
         val totalExpenses = filteredExpenses.sumOf { it.amount }
+        // Use historical MWAC loss recorded during replay so Report matches Dashboard & P&L exactly
         val totalDamageLoss = filteredAdjustments.filter { it.quantityChange < 0 }.sumOf { adj ->
-            val avg = state.categoryStateById(adj.categoryId)?.weightedAvgBuyPrice ?: 0.0
-            abs(adj.quantityChange) * avg
+            state.adjustmentLossById[adj.id]
+                ?: if (adj.estimatedLossValue > 0.0) adj.estimatedLossValue
+                else abs(adj.quantityChange) * (state.categoryStateById(adj.categoryId)?.weightedAvgBuyPrice ?: 0.0)
         }
         val netProfit = totalGrossProfit - totalExpenses - totalDamageLoss
 
