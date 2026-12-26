@@ -22,6 +22,7 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Payments
 import androidx.compose.material.icons.rounded.PointOfSale
 import androidx.compose.material.icons.rounded.ReceiptLong
@@ -78,7 +79,14 @@ import com.example.ui.components.SectorBadge
 import com.example.ui.components.SectorSegmentedToggle
 import com.example.ui.theme.LocalLedgerColors
 import com.example.util.BanglaFormat
+import java.util.UUID
 import kotlin.math.abs
+
+private data class DraftRateRow(
+    val rowId: String,
+    val qtyText: String = "",
+    val priceText: String = "",
+)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -100,6 +108,7 @@ fun DailySalesScreen(
         onDone: () -> Unit,
     ) -> Unit,
     onCancelSale: (SaleEntity) -> Unit,
+    onEditSale: (SaleWithItems) -> Unit,
     onOpenSaleReceipt: (SaleWithItems) -> Unit,
     onQuickAddClient: (name: String, phone: String, address: String, onDone: (String) -> Unit) -> Unit,
     onError: (String) -> Unit,
@@ -125,15 +134,20 @@ fun DailySalesScreen(
     var showStockWarningDialog by remember { mutableStateOf(false) }
     var saleToCancel by remember { mutableStateOf<SaleEntity?>(null) }
 
-    // Per-category quantity and unit price draft strings
-    val qtyInputs = remember { mutableStateMapOf<String, String>() }
-    val priceInputs = remember { mutableStateMapOf<String, String>() }
+    // Per-category list of rate rows so the SAME egg category can be sold at 2+ prices on ONE slip
+    val rateRowsByCategory = remember { mutableStateMapOf<String, List<DraftRateRow>>() }
 
-    // Keep default prices synced when categories load or user hasn't typed an override
+    // Keep default price row initialized for every category
     LaunchedEffect(state.raw.categories) {
         state.raw.categories.forEach { cat ->
-            if (!priceInputs.containsKey(cat.id)) {
-                priceInputs[cat.id] = BanglaFormat.formatDecimalPlain(cat.defaultSellPrice)
+            if (!rateRowsByCategory.containsKey(cat.id)) {
+                rateRowsByCategory[cat.id] = listOf(
+                    DraftRateRow(
+                        rowId = UUID.randomUUID().toString(),
+                        qtyText = "",
+                        priceText = BanglaFormat.formatDecimalPlain(cat.defaultSellPrice),
+                    )
+                )
             }
         }
     }
@@ -154,12 +168,14 @@ fun DailySalesScreen(
     val selectedClient = activeClients.find { it.id == selectedClientId }
     val selectedClientSummary = state.clientSummaryById(selectedClientId)
 
-    val draftLines = sectorCategories.map { catState ->
-        val qty = BanglaFormat.parseInt(qtyInputs[catState.category.id].orEmpty())
-        val price = BanglaFormat.parseNumber(priceInputs[catState.category.id].orEmpty())
-        Triple(catState, qty, price)
+    val validDraftLines = sectorCategories.flatMap { catState ->
+        val rows = rateRowsByCategory[catState.category.id].orEmpty()
+        rows.mapNotNull { row ->
+            val qty = BanglaFormat.parseInt(row.qtyText)
+            val price = BanglaFormat.parseNumber(row.priceText)
+            if (qty > 0) Triple(catState, qty, price) else null
+        }
     }
-    val validDraftLines = draftLines.filter { it.second > 0 }
     val eggTotal = validDraftLines.sumOf { it.second * it.third }
     val laborBill = BanglaFormat.parseNumber(laborBillText).coerceAtLeast(0.0)
     val grandTotal = eggTotal + laborBill
@@ -174,7 +190,11 @@ fun DailySalesScreen(
         qty * (price - catState.weightedAvgBuyPrice)
     }
     val totalPieces = validDraftLines.sumOf { it.second }
-    val oversellCategories = validDraftLines.filter { (catState, qty, _) -> qty > catState.currentStockQty }
+    val oversellCategories = sectorCategories.mapNotNull { catState ->
+        val totalCatQty = rateRowsByCategory[catState.category.id].orEmpty()
+            .sumOf { BanglaFormat.parseInt(it.qtyText) }
+        if (totalCatQty > catState.currentStockQty) catState to totalCatQty else null
+    }
 
     fun submitSale() {
         val lines = validDraftLines.map { (catState, qty, price) ->
@@ -196,7 +216,15 @@ fun DailySalesScreen(
             forwardToCompany,
             note,
         ) {
-            sectorCategories.forEach { qtyInputs[it.category.id] = "" }
+            sectorCategories.forEach { catState ->
+                rateRowsByCategory[catState.category.id] = listOf(
+                    DraftRateRow(
+                        rowId = UUID.randomUUID().toString(),
+                        qtyText = "",
+                        priceText = BanglaFormat.formatDecimalPlain(catState.category.defaultSellPrice),
+                    )
+                )
+            }
             laborBillText = ""
             paidNowText = ""
             paidManuallyEdited = false
@@ -352,17 +380,23 @@ fun DailySalesScreen(
                         onSelect = { sector = it },
                     )
 
-                    // Spacious 2-row egg category cards so large numbers (e.g. 13000) are completely visible
+                    // Spacious multi-rate egg category cards: supports 2+ prices for the SAME category on ONE slip
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         sectorCategories.forEach { catState ->
                             val cat = catState.category
-                            val qtyStr = qtyInputs[cat.id].orEmpty()
-                            val priceStr = priceInputs[cat.id] ?: BanglaFormat.formatDecimalPlain(cat.defaultSellPrice)
-                            val qty = BanglaFormat.parseInt(qtyStr)
-                            val price = BanglaFormat.parseNumber(priceStr)
-                            val lineTotal = qty * price
-                            val isOver = qty > catState.currentStockQty
-                            val isActive = qty > 0
+                            val rows = rateRowsByCategory[cat.id] ?: listOf(
+                                DraftRateRow(
+                                    rowId = "init_${cat.id}",
+                                    qtyText = "",
+                                    priceText = BanglaFormat.formatDecimalPlain(cat.defaultSellPrice),
+                                )
+                            )
+                            val catTotalQty = rows.sumOf { BanglaFormat.parseInt(it.qtyText) }
+                            val catTotalAmount = rows.sumOf {
+                                BanglaFormat.parseInt(it.qtyText) * BanglaFormat.parseNumber(it.priceText)
+                            }
+                            val isOver = catTotalQty > catState.currentStockQty
+                            val isActive = catTotalQty > 0
 
                             Surface(
                                 color = when {
@@ -386,7 +420,7 @@ fun DailySalesScreen(
                                         .padding(horizontal = 12.dp, vertical = 10.dp),
                                     verticalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    // Top Row: Egg name + Stock + Live Total
+                                    // Top Row: Egg name + Stock + Live Combined Total
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -410,45 +444,120 @@ fun DailySalesScreen(
                                             )
                                         }
                                         Text(
-                                            text = BanglaFormat.formatTaka(lineTotal),
+                                            text = BanglaFormat.formatTaka(catTotalAmount),
                                             style = MaterialTheme.typography.titleSmall,
                                             fontWeight = FontWeight.Bold,
-                                            color = if (lineTotal > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            color = if (catTotalAmount > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                                             textAlign = TextAlign.End,
                                         )
                                     }
 
-                                    // Bottom Row: Wide Quantity + Price Inputs (no clipping for 13000+)
+                                    // One or more rate rows for this category
+                                    rows.forEachIndexed { idx, row ->
+                                        val rowQty = BanglaFormat.parseInt(row.qtyText)
+                                        val rowPrice = BanglaFormat.parseNumber(row.priceText)
+                                        val rowSubtotal = rowQty * rowPrice
+
+                                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            if (rows.size > 1) {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                ) {
+                                                    Text(
+                                                        text = "দর #${BanglaFormat.formatInteger(idx + 1)}" +
+                                                            if (rowSubtotal > 0) " • ${BanglaFormat.formatTaka(rowSubtotal)}" else "",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = MaterialTheme.colorScheme.primary,
+                                                    )
+                                                    if (idx > 0) {
+                                                        IconButton(
+                                                            onClick = {
+                                                                rateRowsByCategory[cat.id] = rows.filterNot { it.rowId == row.rowId }
+                                                            },
+                                                        ) {
+                                                            Icon(
+                                                                Icons.Rounded.DeleteOutline,
+                                                                contentDescription = "অতিরিক্ত দর মুছে ফেলুন",
+                                                                tint = ledgerColors.due,
+                                                                modifier = Modifier.size(18.dp),
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                                verticalAlignment = Alignment.Top,
+                                            ) {
+                                                OutlinedTextField(
+                                                    value = row.qtyText,
+                                                    onValueChange = { txt ->
+                                                        val clean = txt.filter { ch -> ch.isDigit() || ch in '০'..'৯' }
+                                                        rateRowsByCategory[cat.id] = rows.map {
+                                                            if (it.rowId == row.rowId) it.copy(qtyText = clean) else it
+                                                        }
+                                                    },
+                                                    singleLine = true,
+                                                    label = { Text("পরিমাণ (পিস)") },
+                                                    placeholder = { Text("০") },
+                                                    supportingText = if (rowQty >= 1000) {
+                                                        { Text("= ${BanglaFormat.formatInteger(rowQty)} পিস", fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary) }
+                                                    } else null,
+                                                    isError = isOver,
+                                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                                    textStyle = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                                                    modifier = Modifier
+                                                        .weight(1.3f)
+                                                        .testTag(if (idx == 0) "sale_qty_${cat.id}" else "sale_qty_${cat.id}_$idx"),
+                                                )
+                                                OutlinedTextField(
+                                                    value = row.priceText,
+                                                    onValueChange = { txt ->
+                                                        rateRowsByCategory[cat.id] = rows.map {
+                                                            if (it.rowId == row.rowId) it.copy(priceText = txt) else it
+                                                        }
+                                                    },
+                                                    singleLine = true,
+                                                    label = { Text("দর (৳/পিস)") },
+                                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                                    textStyle = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .testTag(if (idx == 0) "sale_price_${cat.id}" else "sale_price_${cat.id}_$idx"),
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    // Button to add a second (or more) price for the SAME category on this slip
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                        verticalAlignment = Alignment.Top,
+                                        horizontalArrangement = Arrangement.End,
                                     ) {
-                                        OutlinedTextField(
-                                            value = qtyStr,
-                                            onValueChange = { qtyInputs[cat.id] = it.filter { ch -> ch.isDigit() || ch in '০'..'৯' } },
-                                            singleLine = true,
-                                            label = { Text("পরিমাণ (পিস)") },
-                                            placeholder = { Text("০") },
-                                            supportingText = if (qty >= 1000) {
-                                                { Text("= ${BanglaFormat.formatInteger(qty)} পিস", fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary) }
-                                            } else null,
-                                            isError = isOver,
-                                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                            textStyle = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
-                                            modifier = Modifier
-                                                .weight(1.3f)
-                                                .testTag("sale_qty_${cat.id}"),
-                                        )
-                                        OutlinedTextField(
-                                            value = priceStr,
-                                            onValueChange = { priceInputs[cat.id] = it },
-                                            singleLine = true,
-                                            label = { Text("দর (৳/পিস)") },
-                                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                                            textStyle = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
-                                            modifier = Modifier.weight(1f),
-                                        )
+                                        TextButton(
+                                            onClick = {
+                                                val lastPrice = rows.lastOrNull()?.priceText
+                                                    ?: BanglaFormat.formatDecimalPlain(cat.defaultSellPrice)
+                                                rateRowsByCategory[cat.id] = rows + DraftRateRow(
+                                                    rowId = UUID.randomUUID().toString(),
+                                                    qtyText = "",
+                                                    priceText = lastPrice,
+                                                )
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                            modifier = Modifier.testTag("add_rate_row_${cat.id}"),
+                                        ) {
+                                            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text(
+                                                text = "আরেকটি দর (একই স্লিপে)",
+                                                style = MaterialTheme.typography.labelLarge,
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -813,6 +922,16 @@ fun DailySalesScreen(
                                     )
                                 }
                                 if (!s.isCancelled) {
+                                    IconButton(
+                                        onClick = { onEditSale(saleWithItems) },
+                                        modifier = Modifier.testTag("edit_sale_${s.id}"),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Edit,
+                                            contentDescription = "স্লিপ এডিট করুন",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                        )
+                                    }
                                     IconButton(onClick = { saleToCancel = s }) {
                                         Icon(
                                             imageVector = Icons.Rounded.DeleteOutline,

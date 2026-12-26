@@ -269,7 +269,8 @@ object DefaultCategories {
         EggCategoryEntity("hat_big", EggSector.HATCHING, "বিগ ডিম", 15.0, 7, 100, 12.0),
         EggCategoryEntity("hat_medium", EggSector.HATCHING, "মিডিয়াম ডিম", 13.0, 8, 100, 10.5),
         EggCategoryEntity("hat_small", EggSector.HATCHING, "স্মল ডিম", 11.0, 9, 80, 9.0),
-        EggCategoryEntity("hat_crack", EggSector.HATCHING, "ক্রাক ডিম", 6.0, 10, 40, 4.0),
+        EggCategoryEntity("hat_very_small", EggSector.HATCHING, "ভেরি স্মল ডিম", 9.5, 10, 60, 7.5),
+        EggCategoryEntity("hat_crack", EggSector.HATCHING, "ক্রাক ডিম", 6.0, 11, 40, 4.0),
     )
 
     val defaultSettings: List<AppSettingEntity> = listOf(

@@ -19,6 +19,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Payments
 import androidx.compose.material.icons.rounded.ReceiptLong
 import androidx.compose.material3.Button
@@ -71,6 +72,7 @@ fun ClientPaymentScreen(
     isSaving: Boolean,
     onSavePayment: (clientId: String, dateKey: String, amount: Double, method: String, note: String, forwardToCompany: Boolean, onDone: () -> Unit) -> Unit,
     onCancelPayment: (ClientPaymentEntity) -> Unit,
+    onEditPayment: (ClientPaymentEntity) -> Unit,
     onOpenPaymentReceipt: (ClientPaymentEntity) -> Unit,
     onError: (String) -> Unit,
     modifier: Modifier = Modifier,
@@ -413,6 +415,16 @@ fun ClientPaymentScreen(
                                 )
                             }
                             if (!pay.isCancelled) {
+                                IconButton(
+                                    onClick = { onEditPayment(pay) },
+                                    modifier = Modifier.testTag("edit_payment_${pay.id}"),
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Edit,
+                                        contentDescription = "পেমেন্ট এডিট করুন",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                    )
+                                }
                                 IconButton(onClick = { paymentToCancel = pay }) {
                                     Icon(Icons.Rounded.DeleteOutline, contentDescription = "পেমেন্ট বাতিল", tint = ledgerColors.due)
                                 }

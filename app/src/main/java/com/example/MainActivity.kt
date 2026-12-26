@@ -63,7 +63,11 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.ui.AppScreen
+import com.example.ui.EditSlipTarget
 import com.example.ui.LedgerViewModel
+import com.example.ui.components.EditClientPaymentDialog
+import com.example.ui.components.EditCompanyPaymentDialog
+import com.example.ui.components.EditSaleDialog
 import com.example.ui.components.ReceiptSlipDialog
 import com.example.ui.screens.BackupScreen
 import com.example.ui.screens.ClientPaymentScreen
@@ -71,6 +75,7 @@ import com.example.ui.screens.ClientsScreen
 import com.example.ui.screens.CompanyPaymentScreen
 import com.example.ui.screens.CompanyPurchaseScreen
 import com.example.ui.screens.DailySalesScreen
+import com.example.ui.screens.EditPurchaseDialog
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.MoreHubScreen
 import com.example.ui.screens.PriceSettingsScreen
@@ -107,6 +112,8 @@ fun DimHisabApp(
     val driveState by viewModel.driveState.collectAsStateWithLifecycle()
     val isSaving by viewModel.isSaving.collectAsStateWithLifecycle()
     val activeReceiptSlip by viewModel.activeReceiptSlip.collectAsStateWithLifecycle()
+    val activeReceiptTarget by viewModel.activeReceiptTarget.collectAsStateWithLifecycle()
+    val activeEditTarget by viewModel.activeEditTarget.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
     val drawerState = rememberDrawerState(DrawerValue.Closed)
@@ -334,6 +341,7 @@ fun DimHisabApp(
                             isSaving = isSaving,
                             onSaveSale = viewModel::saveSale,
                             onCancelSale = viewModel::cancelSale,
+                            onEditSale = viewModel::startEditSale,
                             onOpenSaleReceipt = viewModel::openSaleReceipt,
                             onQuickAddClient = { name, phone, addr, onDone ->
                                 viewModel.addClient(name, phone, addr) { created -> onDone(created.id) }
@@ -356,6 +364,8 @@ fun DimHisabApp(
                             onStartPaymentForClient = viewModel::startPaymentForClient,
                             onOpenSaleReceipt = viewModel::openSaleReceipt,
                             onOpenPaymentReceipt = viewModel::openClientPaymentReceipt,
+                            onEditSale = viewModel::startEditSale,
+                            onEditPayment = viewModel::startEditClientPayment,
                             onUploadStatementToDrive = viewModel::uploadClientStatementToDrive,
                             onOpenBackupScreen = { viewModel.navigateTo(AppScreen.BACKUP) },
                             onMessage = viewModel::postMessage,
@@ -368,6 +378,7 @@ fun DimHisabApp(
                             isSaving = isSaving,
                             onSavePayment = viewModel::saveClientPayment,
                             onCancelPayment = viewModel::cancelClientPayment,
+                            onEditPayment = viewModel::startEditClientPayment,
                             onOpenPaymentReceipt = viewModel::openClientPaymentReceipt,
                             onError = viewModel::postMessage,
                             modifier = contentModifier,
@@ -387,6 +398,7 @@ fun DimHisabApp(
                             isSaving = isSaving,
                             onSavePayment = viewModel::saveCompanyPayment,
                             onCancelPayment = viewModel::cancelCompanyPayment,
+                            onEditPayment = viewModel::startEditCompanyPayment,
                             onOpenPaymentReceipt = viewModel::openCompanyPaymentReceipt,
                             onToggleAutoForward = viewModel::setAutoForwardToCompany,
                             onError = viewModel::postMessage,
@@ -462,7 +474,77 @@ fun DimHisabApp(
         ReceiptSlipDialog(
             slip = slip,
             onMessage = viewModel::postMessage,
+            onEdit = if (activeReceiptTarget != null) viewModel::openEditFromActiveSlip else null,
             onDismiss = viewModel::dismissReceiptSlip,
         )
+    }
+
+    when (val target = activeEditTarget) {
+        is EditSlipTarget.Sale -> EditSaleDialog(
+            state = state,
+            saleWithItems = target.saleWithItems,
+            isSaving = isSaving,
+            onDismiss = viewModel::dismissEditTarget,
+            onSave = { sale, clientId, dateKey, sector, lines, labor, paidNow, method, forward, note ->
+                viewModel.updateSale(
+                    existingSale = sale,
+                    newClientId = clientId,
+                    newDateKey = dateKey,
+                    newSector = sector,
+                    newLines = lines,
+                    newLaborBill = labor,
+                    newPaidNow = paidNow,
+                    newPaymentMethod = method,
+                    newForwardToCompany = forward,
+                    newNote = note,
+                )
+            },
+        )
+        is EditSlipTarget.ClientPayment -> EditClientPaymentDialog(
+            payment = target.payment,
+            clientName = state.raw.clients.find { it.id == target.payment.clientId }?.name ?: "অজানা ক্লায়েন্ট",
+            isSaving = isSaving,
+            onDismiss = viewModel::dismissEditTarget,
+            onSave = { payment, dateKey, amount, method, forward, note ->
+                viewModel.updateClientPayment(
+                    existing = payment,
+                    newDateKey = dateKey,
+                    newAmount = amount,
+                    newMethod = method,
+                    newForwardToCompany = forward,
+                    newNote = note,
+                )
+            },
+        )
+        is EditSlipTarget.CompanyPurchase -> EditPurchaseDialog(
+            purchase = target.purchase,
+            onDismiss = viewModel::dismissEditTarget,
+            onSave = { newDate, newQty, newPrice, newLabor, newPaid, newNote ->
+                viewModel.updateCompanyPurchase(
+                    purchase = target.purchase,
+                    newDateKey = newDate,
+                    newQuantity = newQty,
+                    newUnitBuyPrice = newPrice,
+                    newLaborBill = newLabor,
+                    newPaidAmount = newPaid,
+                    newNote = newNote,
+                )
+            },
+        )
+        is EditSlipTarget.CompanyPayment -> EditCompanyPaymentDialog(
+            payment = target.payment,
+            isSaving = isSaving,
+            onDismiss = viewModel::dismissEditTarget,
+            onSave = { payment, dateKey, amount, method, note ->
+                viewModel.updateCompanyPayment(
+                    existing = payment,
+                    newDateKey = dateKey,
+                    newAmount = amount,
+                    newMethod = method,
+                    newNote = note,
+                )
+            },
+        )
+        null -> Unit
     }
 }

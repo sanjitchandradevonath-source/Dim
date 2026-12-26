@@ -59,6 +59,13 @@ data class DriveUiState(
     val errorMessage: String? = null,
 )
 
+sealed class EditSlipTarget {
+    data class Sale(val saleWithItems: SaleWithItems) : EditSlipTarget()
+    data class ClientPayment(val payment: ClientPaymentEntity) : EditSlipTarget()
+    data class CompanyPurchase(val purchase: CompanyPurchaseEntity) : EditSlipTarget()
+    data class CompanyPayment(val payment: CompanyPaymentEntity) : EditSlipTarget()
+}
+
 class LedgerViewModel(application: Application) : AndroidViewModel(application) {
     private val db = AppDatabase.getInstance(application)
     val repository = LedgerRepository(application, db)
@@ -91,6 +98,12 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _activeReceiptSlip = MutableStateFlow<ReceiptSlipData?>(null)
     val activeReceiptSlip: StateFlow<ReceiptSlipData?> = _activeReceiptSlip.asStateFlow()
+
+    private val _activeReceiptTarget = MutableStateFlow<EditSlipTarget?>(null)
+    val activeReceiptTarget: StateFlow<EditSlipTarget?> = _activeReceiptTarget.asStateFlow()
+
+    private val _activeEditTarget = MutableStateFlow<EditSlipTarget?>(null)
+    val activeEditTarget: StateFlow<EditSlipTarget?> = _activeEditTarget.asStateFlow()
 
     private val _snackbarEvents = MutableSharedFlow<String>(extraBufferCapacity = 10)
     val snackbarEvents: SharedFlow<String> = _snackbarEvents.asSharedFlow()
@@ -151,12 +164,63 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
 
     fun dismissReceiptSlip() {
         _activeReceiptSlip.value = null
+        _activeReceiptTarget.value = null
+    }
+
+    fun openEditFromActiveSlip() {
+        val target = _activeReceiptTarget.value ?: return
+        _activeEditTarget.value = target
+    }
+
+    fun startEditSale(saleWithItems: SaleWithItems) {
+        if (saleWithItems.sale.isCancelled) {
+            postMessage("বাতিল করা স্লিপ এডিট করা যাবে না।")
+            return
+        }
+        _activeEditTarget.value = EditSlipTarget.Sale(saleWithItems)
+    }
+
+    fun startEditClientPayment(payment: ClientPaymentEntity) {
+        if (payment.isCancelled) {
+            postMessage("বাতিল করা পেমেন্ট এডিট করা যাবে না।")
+            return
+        }
+        _activeEditTarget.value = EditSlipTarget.ClientPayment(payment)
+    }
+
+    fun startEditCompanyPurchase(purchase: CompanyPurchaseEntity) {
+        if (purchase.isCancelled) {
+            postMessage("বাতিল করা ক্রয় এডিট করা যাবে না।")
+            return
+        }
+        _activeEditTarget.value = EditSlipTarget.CompanyPurchase(purchase)
+    }
+
+    fun startEditCompanyPayment(payment: CompanyPaymentEntity) {
+        if (payment.isCancelled) {
+            postMessage("বাতিল করা পেমেন্ট এডিট করা যাবে না।")
+            return
+        }
+        if (!payment.linkedClientPaymentId.isNullOrBlank()) {
+            postMessage("এই পরিশোধটি ক্লায়েন্টের পেমেন্ট থেকে স্বয়ংক্রিয়ভাবে যুক্ত — মূল ক্লায়েন্ট পেমেন্টটি এডিট করুন।")
+            return
+        }
+        if (!payment.linkedPurchaseId.isNullOrBlank()) {
+            postMessage("এই পরিশোধটি কোম্পানি ক্রয়ের সাথে যুক্ত — মূল ক্রয় স্লিপটি এডিট করুন।")
+            return
+        }
+        _activeEditTarget.value = EditSlipTarget.CompanyPayment(payment)
+    }
+
+    fun dismissEditTarget() {
+        _activeEditTarget.value = null
     }
 
     fun openSaleReceipt(saleWithItems: SaleWithItems) {
         val current = ledgerState.value
         val clientSum = current.clientSummaryById(saleWithItems.sale.clientId)
         _activeReceiptSlip.value = ReceiptImageGenerator.fromSale(current.raw, saleWithItems, clientSum)
+        _activeReceiptTarget.value = if (!saleWithItems.sale.isCancelled) EditSlipTarget.Sale(saleWithItems) else null
     }
 
     fun openClientPaymentReceipt(payment: ClientPaymentEntity) {
@@ -164,6 +228,7 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
         val clientSum = current.clientSummaryById(payment.clientId)
         val clientName = clientSum?.client?.name ?: "অজানা ক্লায়েন্ট"
         _activeReceiptSlip.value = ReceiptImageGenerator.fromClientPayment(current.raw, payment, clientName, clientSum)
+        _activeReceiptTarget.value = if (!payment.isCancelled) EditSlipTarget.ClientPayment(payment) else null
     }
 
     fun openCompanyPurchaseReceipt(purchase: CompanyPurchaseEntity) {
@@ -171,6 +236,7 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
         _activeReceiptSlip.value = ReceiptImageGenerator.fromCompanyPurchase(
             current.raw, purchase, current.companySummary.totalDueAmount
         )
+        _activeReceiptTarget.value = if (!purchase.isCancelled) EditSlipTarget.CompanyPurchase(purchase) else null
     }
 
     fun openCompanyPaymentReceipt(payment: CompanyPaymentEntity) {
@@ -178,6 +244,10 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
         _activeReceiptSlip.value = ReceiptImageGenerator.fromCompanyPayment(
             current.raw, payment, current.companySummary.totalDueAmount
         )
+        val isDirectlyEditable = !payment.isCancelled &&
+            payment.linkedClientPaymentId.isNullOrBlank() &&
+            payment.linkedPurchaseId.isNullOrBlank()
+        _activeReceiptTarget.value = if (isDirectlyEditable) EditSlipTarget.CompanyPayment(payment) else null
     }
 
     private fun runAction(
@@ -272,6 +342,44 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
             val freshSale = freshState.salesWithItems.find { it.sale.id == saved.sale.id } ?: saved
             val freshClient = freshState.clientSummaryById(clientId)
             _activeReceiptSlip.value = ReceiptImageGenerator.fromSale(freshRaw, freshSale, freshClient)
+            _activeReceiptTarget.value = EditSlipTarget.Sale(freshSale)
+        }
+    }
+
+    fun updateSale(
+        existingSale: SaleEntity,
+        newClientId: String,
+        newDateKey: String,
+        newSector: String,
+        newLines: List<SaleLineInput>,
+        newLaborBill: Double,
+        newPaidNow: Double,
+        newPaymentMethod: String,
+        newForwardToCompany: Boolean,
+        newNote: String,
+        onDone: () -> Unit = {},
+    ) = runAction("বিক্রি স্লিপ সফলভাবে আপডেট হয়েছে", onDone) {
+        val updated = repository.updateSale(
+            existingSale = existingSale,
+            newClientId = newClientId,
+            newDateKey = newDateKey,
+            newSector = newSector,
+            newLines = newLines,
+            newLaborBill = newLaborBill,
+            newPaidNow = newPaidNow,
+            newPaymentMethod = newPaymentMethod,
+            newForwardToCompany = newForwardToCompany,
+            newNote = newNote,
+        )
+        val freshRaw = repository.getRawSnapshotOnce()
+        val freshState = BusinessCalculator.compute(freshRaw)
+        val freshSale = freshState.salesWithItems.find { it.sale.id == updated.sale.id } ?: updated
+        val freshClient = freshState.clientSummaryById(newClientId)
+        _activeEditTarget.value = null
+        val receiptTarget = _activeReceiptTarget.value
+        if (receiptTarget is EditSlipTarget.Sale && receiptTarget.saleWithItems.sale.id == existingSale.id) {
+            _activeReceiptSlip.value = ReceiptImageGenerator.fromSale(freshRaw, freshSale, freshClient)
+            _activeReceiptTarget.value = EditSlipTarget.Sale(freshSale)
         }
     }
 
@@ -303,6 +411,37 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
             _activeReceiptSlip.value = ReceiptImageGenerator.fromClientPayment(
                 freshRaw, saved, freshClient?.client?.name ?: "অজানা ক্লায়েন্ট", freshClient
             )
+            _activeReceiptTarget.value = EditSlipTarget.ClientPayment(saved)
+        }
+    }
+
+    fun updateClientPayment(
+        existing: ClientPaymentEntity,
+        newDateKey: String,
+        newAmount: Double,
+        newMethod: String,
+        newForwardToCompany: Boolean,
+        newNote: String,
+        onDone: () -> Unit = {},
+    ) = runAction("পেমেন্ট স্লিপ সফলভাবে আপডেট হয়েছে", onDone) {
+        val updated = repository.updateClientPayment(
+            existing = existing,
+            newDateKey = newDateKey,
+            newAmount = newAmount,
+            newMethod = newMethod,
+            newForwardToCompany = newForwardToCompany,
+            newNote = newNote,
+        )
+        val freshRaw = repository.getRawSnapshotOnce()
+        val freshState = BusinessCalculator.compute(freshRaw)
+        val freshClient = freshState.clientSummaryById(existing.clientId)
+        _activeEditTarget.value = null
+        val receiptTarget = _activeReceiptTarget.value
+        if (receiptTarget is EditSlipTarget.ClientPayment && receiptTarget.payment.id == existing.id) {
+            _activeReceiptSlip.value = ReceiptImageGenerator.fromClientPayment(
+                freshRaw, updated, freshClient?.client?.name ?: "অজানা ক্লায়েন্ট", freshClient
+            )
+            _activeReceiptTarget.value = EditSlipTarget.ClientPayment(updated)
         }
     }
 
@@ -345,8 +484,10 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
             val freshRaw = repository.getRawSnapshotOnce()
             val freshState = BusinessCalculator.compute(freshRaw)
             _activeReceiptSlip.value = if (created.size == 1) {
+                _activeReceiptTarget.value = EditSlipTarget.CompanyPurchase(created.first())
                 ReceiptImageGenerator.fromCompanyPurchase(freshRaw, created.first(), freshState.companySummary.totalDueAmount)
             } else {
+                _activeReceiptTarget.value = null
                 ReceiptImageGenerator.fromBulkCompanyPurchases(freshRaw, created, freshState.companySummary.totalDueAmount)
             }
         }
@@ -371,6 +512,17 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
             newPaidAmount = newPaidAmount,
             newNote = newNote,
         )
+        val freshRaw = repository.getRawSnapshotOnce()
+        val freshState = BusinessCalculator.compute(freshRaw)
+        val freshPurchase = freshRaw.companyPurchases.find { it.id == purchase.id }
+        _activeEditTarget.value = null
+        val receiptTarget = _activeReceiptTarget.value
+        if (freshPurchase != null && receiptTarget is EditSlipTarget.CompanyPurchase && receiptTarget.purchase.id == purchase.id) {
+            _activeReceiptSlip.value = ReceiptImageGenerator.fromCompanyPurchase(
+                freshRaw, freshPurchase, freshState.companySummary.totalDueAmount
+            )
+            _activeReceiptTarget.value = EditSlipTarget.CompanyPurchase(freshPurchase)
+        }
     }
 
     fun cancelCompanyPurchase(purchase: CompanyPurchaseEntity) =
@@ -393,6 +545,34 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
             _activeReceiptSlip.value = ReceiptImageGenerator.fromCompanyPayment(
                 freshRaw, saved, freshState.companySummary.totalDueAmount
             )
+            _activeReceiptTarget.value = EditSlipTarget.CompanyPayment(saved)
+        }
+    }
+
+    fun updateCompanyPayment(
+        existing: CompanyPaymentEntity,
+        newDateKey: String,
+        newAmount: Double,
+        newMethod: String,
+        newNote: String,
+        onDone: () -> Unit = {},
+    ) = runAction("কোম্পানি পরিশোধ স্লিপ আপডেট হয়েছে", onDone) {
+        val updated = repository.updateCompanyPayment(
+            existing = existing,
+            newDateKey = newDateKey,
+            newAmount = newAmount,
+            newMethod = newMethod,
+            newNote = newNote,
+        )
+        val freshRaw = repository.getRawSnapshotOnce()
+        val freshState = BusinessCalculator.compute(freshRaw)
+        _activeEditTarget.value = null
+        val receiptTarget = _activeReceiptTarget.value
+        if (receiptTarget is EditSlipTarget.CompanyPayment && receiptTarget.payment.id == existing.id) {
+            _activeReceiptSlip.value = ReceiptImageGenerator.fromCompanyPayment(
+                freshRaw, updated, freshState.companySummary.totalDueAmount
+            )
+            _activeReceiptTarget.value = EditSlipTarget.CompanyPayment(updated)
         }
     }
 

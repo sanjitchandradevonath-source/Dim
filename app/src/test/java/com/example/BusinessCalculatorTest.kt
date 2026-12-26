@@ -294,4 +294,56 @@ class BusinessCalculatorTest {
         assertEquals(600.0, report.netProfit, 0.001)
         assertEquals(state.dashboard.todayProfit, report.netProfit, 0.001)
     }
+
+    @Test
+    fun hatchingVerySmallAndMultiPriceSameCategoryInOneSale_areExact() {
+        val hatVerySmall = DefaultCategories.all.find { it.id == "hat_very_small" }
+        org.junit.Assert.assertNotNull(hatVerySmall)
+        assertEquals(EggSector.HATCHING, hatVerySmall!!.sector)
+        assertEquals("ভেরি স্মল ডিম", hatVerySmall.nameBn)
+
+        val raw = RawLedgerData(
+            categories = DefaultCategories.all,
+            clients = listOf(ClientEntity("c1", "সাজিদ")),
+            companyPurchases = listOf(
+                // Buy 1000 hat_very_small @ 7.50 = 7500
+                CompanyPurchaseEntity(
+                    "p1", "CP-1", "কোম্পানি", 1L, "2026-12-26",
+                    "hat_very_small", "ভেরি স্মল ডিম", EggSector.HATCHING,
+                    1000, 7.5, 7500.0, 0.0, createdAt = 1L,
+                ),
+            ),
+            sales = listOf(
+                // Single sale slip containing TWO different prices for hat_very_small:
+                // 300 @ 10.0 = 3000 + 200 @ 9.0 = 1800 -> total 4800, cost 500 * 7.5 = 3750, profit = 1050
+                SaleEntity(
+                    "s1", "SL-MULTI", "c1", 2L, "2026-12-26",
+                    EggSector.HATCHING, 4800.0, 3750.0, createdAt = 2L,
+                ),
+            ),
+            saleItems = listOf(
+                SaleItemEntity(1L, "s1", "hat_very_small", "ভেরি স্মল ডিম", 300, 10.0, 7.5, 3000.0, 2250.0),
+                SaleItemEntity(2L, "s1", "hat_very_small", "ভেরি স্মল ডিম", 200, 9.0, 7.5, 1800.0, 1500.0),
+            ),
+            clientPayments = listOf(
+                ClientPaymentEntity("pm1", "PM-1", "c1", 2L, "2026-12-26", 3000.0, PaymentMethod.CASH, note = "বিক্রির সাথে জমা (SL-MULTI)", createdAt = 3L),
+            ),
+        )
+
+        val state = BusinessCalculator.compute(raw, todayKey = "2026-12-26")
+        val catState = state.categoryStateById("hat_very_small")!!
+        assertEquals(1000, catState.totalPurchasedQty)
+        assertEquals(500, catState.totalSoldQty)
+        assertEquals(500, catState.currentStockQty)
+        assertEquals(7.5, catState.weightedAvgBuyPrice, 0.001)
+        assertEquals(1050.0, catState.totalGrossProfit, 0.001)
+
+        val sale = state.salesWithItems.first { it.sale.id == "s1" }
+        assertEquals(2, sale.items.size)
+        assertEquals(4800.0, sale.sale.totalAmount, 0.001)
+        assertEquals(1050.0, sale.calculatedProfit, 0.001)
+        assertEquals(3000.0, sale.paidAtSale, 0.001)
+        assertEquals(1800.0, sale.dueAtSale, 0.001)
+        assertEquals(1800.0, state.clientSummaryById("c1")!!.dueAmount, 0.001)
+    }
 }

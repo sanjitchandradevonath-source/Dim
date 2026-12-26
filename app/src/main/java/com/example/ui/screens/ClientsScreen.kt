@@ -97,6 +97,8 @@ fun ClientsScreen(
     onStartPaymentForClient: (String) -> Unit,
     onOpenSaleReceipt: (SaleWithItems) -> Unit,
     onOpenPaymentReceipt: (ClientPaymentEntity) -> Unit,
+    onEditSale: (SaleWithItems) -> Unit,
+    onEditPayment: (ClientPaymentEntity) -> Unit,
     onUploadStatementToDrive: (Activity, ClientSummary, File, String) -> Unit,
     onOpenBackupScreen: () -> Unit,
     onMessage: (String) -> Unit,
@@ -117,6 +119,8 @@ fun ClientsScreen(
                 onStartPayment = { onStartPaymentForClient(selectedClientId) },
                 onOpenSaleReceipt = onOpenSaleReceipt,
                 onOpenPaymentReceipt = onOpenPaymentReceipt,
+                onEditSale = onEditSale,
+                onEditPayment = onEditPayment,
                 onUploadStatementToDrive = onUploadStatementToDrive,
                 onOpenBackupScreen = onOpenBackupScreen,
                 onMessage = onMessage,
@@ -320,6 +324,8 @@ private fun ClientDetailScreen(
     onStartPayment: () -> Unit,
     onOpenSaleReceipt: (SaleWithItems) -> Unit,
     onOpenPaymentReceipt: (ClientPaymentEntity) -> Unit,
+    onEditSale: (SaleWithItems) -> Unit,
+    onEditPayment: (ClientPaymentEntity) -> Unit,
     onUploadStatementToDrive: (Activity, ClientSummary, File, String) -> Unit,
     onOpenBackupScreen: () -> Unit,
     onMessage: (String) -> Unit,
@@ -697,6 +703,18 @@ private fun ClientDetailScreen(
                                     tint = MaterialTheme.colorScheme.primary,
                                 )
                             }
+                            if (!sItem.sale.isCancelled) {
+                                IconButton(
+                                    onClick = { onEditSale(sItem) },
+                                    modifier = Modifier.testTag("client_edit_sale_${sItem.sale.id}"),
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Edit,
+                                        contentDescription = "স্লিপ এডিট করুন",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                    )
+                                }
+                            }
                         }
                     }
                     Text(
@@ -772,6 +790,18 @@ private fun ClientDetailScreen(
                                 contentDescription = "স্লিপ ইমেজ ডাউনলোড",
                                 tint = MaterialTheme.colorScheme.primary,
                             )
+                        }
+                        if (!pay.isCancelled) {
+                            IconButton(
+                                onClick = { onEditPayment(pay) },
+                                modifier = Modifier.testTag("client_edit_pay_${pay.id}"),
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Edit,
+                                    contentDescription = "পেমেন্ট এডিট করুন",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                )
+                            }
                         }
                     }
                 }

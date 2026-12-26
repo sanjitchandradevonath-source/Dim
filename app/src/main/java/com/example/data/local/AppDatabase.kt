@@ -25,7 +25,7 @@ import kotlinx.coroutines.launch
         AppSettingEntity::class,
         BackupSnapshotEntity::class,
     ],
-    version = 5,
+    version = 6,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -85,6 +85,16 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "INSERT OR IGNORE INTO egg_categories (id, sector, nameBn, defaultSellPrice, sortOrder, lowStockThreshold, defaultBuyPrice) " +
+                        "VALUES ('hat_very_small', 'HATCHING', 'ভেরি স্মল ডিম', 9.5, 10, 60, 7.5)"
+                )
+                db.execSQL("UPDATE egg_categories SET sortOrder = 11 WHERE id = 'hat_crack'")
+            }
+        }
+
         @Volatile
         private var INSTANCE: AppDatabase? = null
 
@@ -95,7 +105,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     DB_NAME,
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                     .addCallback(object : Callback() {
                         override fun onCreate(db: SupportSQLiteDatabase) {
                             super.onCreate(db)

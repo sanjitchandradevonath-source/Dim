@@ -308,6 +308,192 @@ class LedgerRepository(
         )
     }
 
+    suspend fun updateSale(
+        existingSale: SaleEntity,
+        newClientId: String,
+        newDateKey: String,
+        newSector: String,
+        newLines: List<SaleLineInput>,
+        newLaborBill: Double,
+        newPaidNow: Double,
+        newPaymentMethod: String,
+        newForwardToCompany: Boolean,
+        newNote: String,
+    ): SaleWithItems {
+        require(!existingSale.isCancelled) { "বাতিল করা স্লিপ এডিট করা যাবে না।" }
+        val validLines = newLines.filter { it.quantity > 0 }
+        require(validLines.isNotEmpty()) { "অন্তত একটি ডিমের পরিমাণ লিখুন।" }
+        validLines.forEach {
+            require(it.unitSellPrice >= 0.0) { "${it.categoryNameSnapshot} ডিমের দর ঋণাত্মক হতে পারবে না।" }
+        }
+        require(newLaborBill >= 0.0) { "লেবার বিল ঋণাত্মক হতে পারবে না।" }
+        require(newPaidNow >= 0.0) { "জমার পরিমাণ ঋণাত্মক হতে পারবে না।" }
+        val client = dao.getClientById(newClientId) ?: error("ক্লায়েন্ট পাওয়া যায়নি।")
+
+        val raw = getRawSnapshotOnce()
+        val computed = BusinessCalculator.compute(raw)
+        val eggTotal = validLines.sumOf { it.quantity * it.unitSellPrice }
+        val totalAmount = eggTotal + newLaborBill
+        val totalCost = validLines.sumOf { line ->
+            val avgCost = computed.categoryStateById(line.categoryId)?.weightedAvgBuyPrice ?: 0.0
+            line.quantity * avgCost
+        }
+        val dateMillis = BanglaFormat.millisFromDateKey(newDateKey)
+        val now = System.currentTimeMillis()
+        val cleanNote = newNote.trim()
+
+        val updatedSale = existingSale.copy(
+            clientId = newClientId,
+            dateMillis = dateMillis,
+            dateKey = newDateKey,
+            sector = newSector,
+            totalAmount = totalAmount,
+            totalCostAmount = totalCost,
+            laborBill = newLaborBill,
+            note = cleanNote,
+            updatedAt = now,
+        )
+        val updatedItems = validLines.map { line ->
+            val avgCost = computed.categoryStateById(line.categoryId)?.weightedAvgBuyPrice ?: 0.0
+            SaleItemEntity(
+                saleId = existingSale.id,
+                categoryId = line.categoryId,
+                categoryNameSnapshot = line.categoryNameSnapshot,
+                quantity = line.quantity,
+                unitSellPrice = line.unitSellPrice,
+                unitCostPriceSnapshot = avgCost,
+                lineTotal = line.quantity * line.unitSellPrice,
+                lineCost = line.quantity * avgCost,
+            )
+        }
+
+        db.withTransaction {
+            dao.updateSale(updatedSale)
+            dao.deleteSaleItemsForSale(existingSale.id)
+            dao.insertSaleItems(updatedItems)
+
+            val linkedPayments = dao.getActiveClientPaymentsByNotePattern(
+                clientId = existingSale.clientId,
+                notePattern = "%বিক্রির সাথে জমা (${existingSale.txCode})%",
+            )
+            val paymentNote = "বিক্রির সাথে জমা (${existingSale.txCode})" +
+                if (cleanNote.isNotBlank()) " — $cleanNote" else ""
+
+            if (newPaidNow > 0.0) {
+                val primary = linkedPayments.firstOrNull()
+                if (primary != null) {
+                    val updatedPay = primary.copy(
+                        clientId = newClientId,
+                        dateMillis = dateMillis,
+                        dateKey = newDateKey,
+                        amount = newPaidNow,
+                        method = newPaymentMethod,
+                        note = paymentNote,
+                        autoForwardedToCompany = newForwardToCompany,
+                    )
+                    dao.updateClientPayment(updatedPay)
+                    // Cancel any duplicate linked payments if ever present
+                    linkedPayments.drop(1).forEach { dup ->
+                        dao.updateClientPayment(dup.copy(isCancelled = true))
+                        dao.getLinkedCompanyPaymentByClientPayment(dup.id)?.let { cp ->
+                            if (!cp.isCancelled) dao.updateCompanyPayment(cp.copy(isCancelled = true))
+                        }
+                    }
+                    // Sync linked company payment
+                    val existingComp = dao.getLinkedCompanyPaymentByClientPayment(primary.id)
+                    if (newForwardToCompany) {
+                        if (existingComp != null) {
+                            dao.updateCompanyPayment(
+                                existingComp.copy(
+                                    dateMillis = dateMillis,
+                                    dateKey = newDateKey,
+                                    amount = newPaidNow,
+                                    method = newPaymentMethod,
+                                    note = "${client.name} থেকে বিক্রির সাথে সরাসরি কোম্পানিতে জমা (${primary.txCode})",
+                                    isCancelled = false,
+                                )
+                            )
+                        } else {
+                            dao.insertCompanyPayment(
+                                CompanyPaymentEntity(
+                                    id = "KP-${UUID.randomUUID()}",
+                                    txCode = BanglaFormat.generateTxCode("KP", newDateKey),
+                                    linkedPurchaseId = null,
+                                    linkedClientPaymentId = primary.id,
+                                    dateMillis = dateMillis,
+                                    dateKey = newDateKey,
+                                    amount = newPaidNow,
+                                    method = newPaymentMethod,
+                                    note = "${client.name} থেকে বিক্রির সাথে সরাসরি কোম্পানিতে জমা (${primary.txCode})",
+                                    isCancelled = false,
+                                    createdAt = now,
+                                )
+                            )
+                        }
+                    } else if (existingComp != null && !existingComp.isCancelled) {
+                        dao.updateCompanyPayment(existingComp.copy(isCancelled = true))
+                    }
+                } else {
+                    val createdPay = ClientPaymentEntity(
+                        id = "PM-${UUID.randomUUID()}",
+                        txCode = BanglaFormat.generateTxCode("PM", newDateKey),
+                        clientId = newClientId,
+                        dateMillis = dateMillis,
+                        dateKey = newDateKey,
+                        amount = newPaidNow,
+                        method = newPaymentMethod,
+                        note = paymentNote,
+                        isCancelled = false,
+                        autoForwardedToCompany = newForwardToCompany,
+                        createdAt = now + 1,
+                    )
+                    dao.insertClientPayment(createdPay)
+                    if (newForwardToCompany) {
+                        dao.insertCompanyPayment(
+                            CompanyPaymentEntity(
+                                id = "KP-${UUID.randomUUID()}",
+                                txCode = BanglaFormat.generateTxCode("KP", newDateKey),
+                                linkedPurchaseId = null,
+                                linkedClientPaymentId = createdPay.id,
+                                dateMillis = dateMillis,
+                                dateKey = newDateKey,
+                                amount = newPaidNow,
+                                method = newPaymentMethod,
+                                note = "${client.name} থেকে বিক্রির সাথে সরাসরি কোম্পানিতে জমা (${createdPay.txCode})",
+                                isCancelled = false,
+                                createdAt = now + 1,
+                            )
+                        )
+                    }
+                }
+            } else {
+                linkedPayments.forEach { pay ->
+                    dao.updateClientPayment(pay.copy(isCancelled = true))
+                    dao.getLinkedCompanyPaymentByClientPayment(pay.id)?.let { cp ->
+                        if (!cp.isCancelled) dao.updateCompanyPayment(cp.copy(isCancelled = true))
+                    }
+                }
+            }
+
+            logAudit(
+                "SALE_EDIT",
+                "SALE",
+                existingSale.id,
+                "স্লিপ সংশোধন (${existingSale.txCode}): ${client.name}, মোট ${BanglaFormat.formatTaka(totalAmount)}, জমা ${BanglaFormat.formatTaka(newPaidNow)}",
+            )
+        }
+
+        return SaleWithItems(
+            sale = updatedSale,
+            clientName = client.name,
+            items = updatedItems,
+            calculatedCost = totalCost,
+            calculatedProfit = eggTotal - totalCost,
+            paidAtSale = newPaidNow,
+            paymentMethodAtSale = if (newPaidNow > 0.0) newPaymentMethod else null,
+        )
+    }
+
     suspend fun cancelSale(sale: SaleEntity, reason: String = "ভুল এন্ট্রি বাতিল") {
         if (sale.isCancelled) return
         db.withTransaction {
@@ -402,6 +588,74 @@ class LedgerRepository(
             }
         }
         return payment
+    }
+
+    suspend fun updateClientPayment(
+        existing: ClientPaymentEntity,
+        newDateKey: String,
+        newAmount: Double,
+        newMethod: String,
+        newForwardToCompany: Boolean,
+        newNote: String,
+    ): ClientPaymentEntity {
+        require(!existing.isCancelled) { "বাতিল করা পেমেন্ট এডিট করা যাবে না।" }
+        require(newAmount > 0.0) { "টাকার পরিমাণ শূন্যের বেশি হতে হবে।" }
+        val client = dao.getClientById(existing.clientId) ?: error("ক্লায়েন্ট পাওয়া যায়নি।")
+        val dateMillis = BanglaFormat.millisFromDateKey(newDateKey)
+        val cleanNote = newNote.trim()
+        val updated = existing.copy(
+            dateMillis = dateMillis,
+            dateKey = newDateKey,
+            amount = newAmount,
+            method = newMethod,
+            autoForwardedToCompany = newForwardToCompany,
+            note = cleanNote,
+        )
+        db.withTransaction {
+            dao.updateClientPayment(updated)
+            val linkedComp = dao.getLinkedCompanyPaymentByClientPayment(existing.id)
+            if (newForwardToCompany) {
+                val compNote = "${client.name} থেকে সরাসরি কোম্পানিতে জমা (${existing.txCode})" +
+                    if (cleanNote.isNotBlank()) " — $cleanNote" else ""
+                if (linkedComp != null) {
+                    dao.updateCompanyPayment(
+                        linkedComp.copy(
+                            dateMillis = dateMillis,
+                            dateKey = newDateKey,
+                            amount = newAmount,
+                            method = newMethod,
+                            note = compNote,
+                            isCancelled = false,
+                        )
+                    )
+                } else {
+                    dao.insertCompanyPayment(
+                        CompanyPaymentEntity(
+                            id = "KP-${UUID.randomUUID()}",
+                            txCode = BanglaFormat.generateTxCode("KP", newDateKey),
+                            linkedPurchaseId = null,
+                            linkedClientPaymentId = existing.id,
+                            dateMillis = dateMillis,
+                            dateKey = newDateKey,
+                            amount = newAmount,
+                            method = newMethod,
+                            note = compNote,
+                            isCancelled = false,
+                            createdAt = System.currentTimeMillis(),
+                        )
+                    )
+                }
+            } else if (linkedComp != null && !linkedComp.isCancelled) {
+                dao.updateCompanyPayment(linkedComp.copy(isCancelled = true))
+            }
+            logAudit(
+                "CLIENT_PAYMENT_EDIT",
+                "CLIENT_PAYMENT",
+                existing.id,
+                "পেমেন্ট সংশোধন (${existing.txCode}): ${client.name}, ${BanglaFormat.formatTaka(newAmount)}",
+            )
+        }
+        return updated
     }
 
     suspend fun cancelClientPayment(payment: ClientPaymentEntity) {
@@ -687,6 +941,34 @@ class LedgerRepository(
             )
         }
         return payment
+    }
+
+    suspend fun updateCompanyPayment(
+        existing: CompanyPaymentEntity,
+        newDateKey: String,
+        newAmount: Double,
+        newMethod: String,
+        newNote: String,
+    ): CompanyPaymentEntity {
+        require(!existing.isCancelled) { "বাতিল করা পেমেন্ট এডিট করা যাবে না।" }
+        require(newAmount > 0.0) { "টাকার পরিমাণ শূন্যের বেশি হতে হবে।" }
+        val updated = existing.copy(
+            dateMillis = BanglaFormat.millisFromDateKey(newDateKey),
+            dateKey = newDateKey,
+            amount = newAmount,
+            method = newMethod,
+            note = newNote.trim(),
+        )
+        db.withTransaction {
+            dao.updateCompanyPayment(updated)
+            logAudit(
+                "COMPANY_PAYMENT_EDIT",
+                "COMPANY_PAYMENT",
+                existing.id,
+                "কোম্পানি পরিশোধ সংশোধন (${existing.txCode}): ${BanglaFormat.formatTaka(newAmount)}",
+            )
+        }
+        return updated
     }
 
     suspend fun cancelCompanyPayment(payment: CompanyPaymentEntity) {

@@ -538,7 +538,7 @@ fun CompanyPurchaseScreen(
 }
 
 @Composable
-private fun EditPurchaseDialog(
+fun EditPurchaseDialog(
     purchase: CompanyPurchaseEntity,
     onDismiss: () -> Unit,
     onSave: (newDateKey: String, newQty: Int, newUnitPrice: Double, newLaborBill: Double, newPaid: Double, newNote: String) -> Unit,
@@ -636,6 +636,7 @@ fun CompanyPaymentScreen(
     isSaving: Boolean,
     onSavePayment: (dateKey: String, amount: Double, method: String, note: String, onDone: () -> Unit) -> Unit,
     onCancelPayment: (CompanyPaymentEntity) -> Unit,
+    onEditPayment: (CompanyPaymentEntity) -> Unit,
     onOpenPaymentReceipt: (CompanyPaymentEntity) -> Unit,
     onToggleAutoForward: (Boolean) -> Unit,
     onError: (String) -> Unit,
@@ -867,6 +868,20 @@ fun CompanyPaymentScreen(
                                 )
                             }
                             if (!pay.isCancelled) {
+                                val isDirectlyEditable = pay.linkedClientPaymentId.isNullOrBlank() &&
+                                    pay.linkedPurchaseId.isNullOrBlank()
+                                if (isDirectlyEditable) {
+                                    IconButton(
+                                        onClick = { onEditPayment(pay) },
+                                        modifier = Modifier.testTag("edit_company_pay_${pay.id}"),
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.Edit,
+                                            contentDescription = "পরিশোধ এডিট করুন",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                        )
+                                    }
+                                }
                                 IconButton(onClick = { payToCancel = pay }) {
                                     Icon(Icons.Rounded.DeleteOutline, contentDescription = "পেমেন্ট বাতিল", tint = ledgerColors.due)
                                 }

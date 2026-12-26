@@ -22,8 +22,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -61,6 +63,7 @@ import java.io.File
 fun ReceiptSlipDialog(
     slip: ReceiptSlipData,
     onMessage: (String) -> Unit,
+    onEdit: (() -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -254,56 +257,75 @@ fun ReceiptSlipDialog(
                     }
                 }
 
-                // Action Bar: Download PNG Image & Share
+                // Action Bar: Edit Slip (optional) + Download PNG Image & Share
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                Row(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    OutlinedButton(
-                        onClick = {
-                            try {
-                                val png = ReceiptImageGenerator.generatePngFile(context, slip)
-                                ReportExporter.shareFile(context, png, "image/png", "${slip.slipTitleBn} শেয়ার করুন")
-                            } catch (e: Exception) {
-                                onMessage("রসিদ শেয়ার ব্যর্থ: ${e.message}")
-                            }
-                        },
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("receipt_share_image_btn"),
-                    ) {
-                        Icon(Icons.Rounded.Share, contentDescription = "ইমেজ শেয়ার", modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("শেয়ার করুন", maxLines = 1)
+                    if (onEdit != null) {
+                        FilledTonalButton(
+                            onClick = onEdit,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("receipt_edit_btn"),
+                        ) {
+                            Icon(Icons.Rounded.Edit, contentDescription = "স্লিপ এডিট করুন", modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("স্লিপ এডিট করুন", fontWeight = FontWeight.Bold)
+                        }
                     }
 
-                    Button(
-                        onClick = {
-                            try {
-                                val png = ReceiptImageGenerator.generatePngFile(context, slip)
-                                val savedPath = ReceiptImageGenerator.saveImageToGalleryIfSupported(context, png, png.name)
-                                if (savedPath != null) {
-                                    onMessage("রসিদ ইমেজ সেভ হয়েছে: $savedPath")
-                                } else {
-                                    pendingSavePng = png
-                                    saveImageLauncher.launch(png.name)
-                                }
-                            } catch (e: Exception) {
-                                onMessage("রসিদ ইমেজ ডাউনলোড ব্যর্থ: ${e.message}")
-                            }
-                        },
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
-                        modifier = Modifier
-                            .weight(1.25f)
-                            .testTag("receipt_download_image_btn"),
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Icon(Icons.Rounded.Download, contentDescription = "রসিদ ইমেজ ডাউনলোড", modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("ইমেজ ডাউনলোড", maxLines = 1, fontWeight = FontWeight.Bold)
+                        OutlinedButton(
+                            onClick = {
+                                try {
+                                    val png = ReceiptImageGenerator.generatePngFile(context, slip)
+                                    ReportExporter.shareFile(context, png, "image/png", "${slip.slipTitleBn} শেয়ার করুন")
+                                } catch (e: Exception) {
+                                    onMessage("রসিদ শেয়ার ব্যর্থ: ${e.message}")
+                                }
+                            },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("receipt_share_image_btn"),
+                        ) {
+                            Icon(Icons.Rounded.Share, contentDescription = "ইমেজ শেয়ার", modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("শেয়ার করুন", maxLines = 1)
+                        }
+
+                        Button(
+                            onClick = {
+                                try {
+                                    val png = ReceiptImageGenerator.generatePngFile(context, slip)
+                                    val savedPath = ReceiptImageGenerator.saveImageToGalleryIfSupported(context, png, png.name)
+                                    if (savedPath != null) {
+                                        onMessage("রসিদ ইমেজ সেভ হয়েছে: $savedPath")
+                                    } else {
+                                        pendingSavePng = png
+                                        saveImageLauncher.launch(png.name)
+                                    }
+                                } catch (e: Exception) {
+                                    onMessage("রসিদ ইমেজ ডাউনলোড ব্যর্থ: ${e.message}")
+                                }
+                            },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                            modifier = Modifier
+                                .weight(1.25f)
+                                .testTag("receipt_download_image_btn"),
+                        ) {
+                            Icon(Icons.Rounded.Download, contentDescription = "রসিদ ইমেজ ডাউনলোড", modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("ইমেজ ডাউনলোড", maxLines = 1, fontWeight = FontWeight.Bold)
+                        }
                     }
                 }
             }
