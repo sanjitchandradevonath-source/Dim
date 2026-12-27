@@ -124,6 +124,8 @@ fun DailySalesScreen(
     var laborBillText by remember { mutableStateOf("") }
     var salePaymentMode by remember { mutableStateOf("CASH") } // CASH (নগদ) or DUE (বাকি)
     var paidNowText by remember { mutableStateOf("") }
+    var dueText by remember { mutableStateOf("0") }
+    var lastEditedField by remember { mutableStateOf("PAID") }
     var paidManuallyEdited by remember { mutableStateOf(false) }
     var paymentMethod by remember { mutableStateOf(PaymentMethod.CASH) }
     var forwardToCompany by remember(state.raw.autoForwardToCompany) {
@@ -181,6 +183,7 @@ fun DailySalesScreen(
     val grandTotal = eggTotal + laborBill
     val paidNow = when {
         salePaymentMode == "CASH" && !paidManuallyEdited -> grandTotal
+        lastEditedField == "DUE" -> (grandTotal - BanglaFormat.parseNumber(dueText).coerceAtLeast(0.0)).coerceAtLeast(0.0)
         else -> BanglaFormat.parseNumber(paidNowText).coerceAtLeast(0.0)
     }
     val billDiff = grandTotal - paidNow // > 0 means কম (বাকি), < 0 means বেশি (অগ্রিম)
@@ -227,6 +230,8 @@ fun DailySalesScreen(
             }
             laborBillText = ""
             paidNowText = ""
+            dueText = "0"
+            lastEditedField = "PAID"
             paidManuallyEdited = false
             note = ""
         }
@@ -627,7 +632,9 @@ fun DailySalesScreen(
                                 .clickable {
                                     salePaymentMode = "CASH"
                                     paidManuallyEdited = false
+                                    lastEditedField = "PAID"
                                     paidNowText = ""
+                                    dueText = "0"
                                 }
                                 .testTag("sale_mode_cash_btn"),
                             color = if (isCash) ledgerColors.profitContainer else Color.Transparent,
@@ -665,7 +672,9 @@ fun DailySalesScreen(
                                 .clickable {
                                     salePaymentMode = "DUE"
                                     paidManuallyEdited = true
+                                    lastEditedField = "PAID"
                                     paidNowText = ""
+                                    dueText = BanglaFormat.formatDecimalPlain(grandTotal)
                                 }
                                 .testTag("sale_mode_due_btn"),
                             color = if (isDue) ledgerColors.dueContainer else Color.Transparent,
@@ -695,43 +704,99 @@ fun DailySalesScreen(
                         }
                     }
 
-                    // Instant Payment Input (auto-synced to grandTotal in CASH mode unless edited)
-                    val displayPaidText = if (salePaymentMode == "CASH" && !paidManuallyEdited && grandTotal > 0) {
-                        BanglaFormat.formatDecimalPlain(grandTotal)
-                    } else {
-                        paidNowText
+                    // Dual synced fields: জমা টাকা ↔ বাকি টাকা
+                    val displayPaidText = when {
+                        salePaymentMode == "CASH" && !paidManuallyEdited && grandTotal > 0 ->
+                            BanglaFormat.formatDecimalPlain(grandTotal)
+                        lastEditedField == "DUE" ->
+                            if (paidNow > 0.0) BanglaFormat.formatDecimalPlain(paidNow) else ""
+                        else -> paidNowText
                     }
-                    OutlinedTextField(
-                        value = displayPaidText,
-                        onValueChange = {
-                            paidManuallyEdited = true
-                            paidNowText = it
-                        },
-                        label = {
-                            Text(
-                                if (salePaymentMode == "CASH") "নগদ জমা (৳) — চাইলে আংশিক/অগ্রিম লিখুন"
-                                else "আংশিক জমা (৳) — ফাঁকা রাখলে পুরোটা বাকি"
-                            )
-                        },
-                        placeholder = { Text(if (salePaymentMode == "CASH") "সম্পূর্ণ বিল নগদ" else "০ (সম্পূর্ণ বাকি)") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        textStyle = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
-                        trailingIcon = {
-                            if (grandTotal > 0) {
-                                TextButton(onClick = {
-                                    salePaymentMode = "CASH"
-                                    paidManuallyEdited = false
-                                    paidNowText = ""
-                                }) {
-                                    Text("সম্পূর্ণ")
+                    val displayDueText = when {
+                        salePaymentMode == "CASH" && !paidManuallyEdited -> "0"
+                        lastEditedField == "DUE" -> dueText
+                        else -> BanglaFormat.formatDecimalPlain(billDiff.coerceAtLeast(0.0))
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedTextField(
+                            value = displayPaidText,
+                            onValueChange = { txt ->
+                                paidManuallyEdited = true
+                                lastEditedField = "PAID"
+                                paidNowText = txt
+                                val p = BanglaFormat.parseNumber(txt).coerceAtLeast(0.0)
+                                dueText = BanglaFormat.formatDecimalPlain((grandTotal - p).coerceAtLeast(0.0))
+                                salePaymentMode = if (p <= 0.5) "DUE" else "CASH"
+                            },
+                            label = { Text("জমা টাকা (৳)") },
+                            placeholder = { Text("০") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            textStyle = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("sale_paid_now_input"),
+                        )
+                        OutlinedTextField(
+                            value = displayDueText,
+                            onValueChange = { txt ->
+                                paidManuallyEdited = true
+                                lastEditedField = "DUE"
+                                dueText = txt
+                                val d = BanglaFormat.parseNumber(txt).coerceAtLeast(0.0)
+                                val p = (grandTotal - d).coerceAtLeast(0.0)
+                                paidNowText = if (p > 0.0) BanglaFormat.formatDecimalPlain(p) else ""
+                                salePaymentMode = if (p <= 0.5) "DUE" else "CASH"
+                            },
+                            label = { Text("বাকি টাকা (৳)") },
+                            placeholder = { Text("০") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            textStyle = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("sale_due_now_input"),
+                        )
+                    }
+
+                    if (billDiff < -0.5) {
+                        Surface(
+                            color = ledgerColors.warningContainer,
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, ledgerColors.warning.copy(alpha = 0.5f)),
+                        ) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth().padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Text(
+                                    text = "জমা বিলের চেয়ে ${BanglaFormat.formatTaka(abs(billDiff))} বেশি (অগ্রিম হয়ে যাচ্ছে)!",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = ledgerColors.warning,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                TextButton(
+                                    onClick = {
+                                        salePaymentMode = "CASH"
+                                        paidManuallyEdited = false
+                                        lastEditedField = "PAID"
+                                        paidNowText = ""
+                                        dueText = "0"
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                    modifier = Modifier.testTag("sale_clear_advance_btn"),
+                                ) {
+                                    Text(
+                                        "অগ্রিম কাটুন (জমা = বিল ${BanglaFormat.formatTaka(grandTotal)})",
+                                        fontWeight = FontWeight.Bold,
+                                    )
                                 }
                             }
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("sale_paid_now_input"),
-                    )
+                        }
+                    }
 
                     if (paidNow > 0) {
                         Text("পেমেন্ট মাধ্যম", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)

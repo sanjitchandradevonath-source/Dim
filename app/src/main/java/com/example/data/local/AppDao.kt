@@ -88,6 +88,9 @@ interface AppDao {
     @Query("SELECT * FROM client_payments WHERE clientId = :clientId AND isCancelled = 0 AND note LIKE :notePattern")
     suspend fun getActiveClientPaymentsByNotePattern(clientId: String, notePattern: String): List<ClientPaymentEntity>
 
+    @Query("SELECT * FROM client_payments WHERE id = :id LIMIT 1")
+    suspend fun getClientPaymentById(id: String): ClientPaymentEntity?
+
     // Company Purchases
     @Query("SELECT * FROM company_purchases ORDER BY dateKey DESC, createdAt DESC")
     fun observeCompanyPurchases(): Flow<List<CompanyPurchaseEntity>>
@@ -103,6 +106,9 @@ interface AppDao {
 
     @Update
     suspend fun updateCompanyPurchase(purchase: CompanyPurchaseEntity)
+
+    @Query("SELECT * FROM company_purchases WHERE id = :id LIMIT 1")
+    suspend fun getCompanyPurchaseById(id: String): CompanyPurchaseEntity?
 
     // Company Payments
     @Query("SELECT * FROM company_payments ORDER BY dateKey DESC, createdAt DESC")

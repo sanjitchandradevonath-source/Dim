@@ -23,12 +23,16 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Payments
 import androidx.compose.material.icons.rounded.ReceiptLong
+import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -83,6 +87,7 @@ fun EditSaleDialog(
     saleWithItems: SaleWithItems,
     isSaving: Boolean,
     onDismiss: () -> Unit,
+    onDelete: (SaleEntity) -> Unit,
     onSave: (
         existingSale: SaleEntity,
         newClientId: String,
@@ -109,6 +114,10 @@ fun EditSaleDialog(
         }
     }
 
+    // Use sum of ALL linked payments (saleWithItems.paidAtSale) so nothing is missed
+    val initialPaid = saleWithItems.paidAtSale
+    val initialDue = (sale.totalAmount - initialPaid).coerceAtLeast(0.0)
+
     var selectedClientId by remember { mutableStateOf(sale.clientId) }
     var clientExpanded by remember { mutableStateOf(false) }
     var dateKey by remember { mutableStateOf(sale.dateKey) }
@@ -116,19 +125,21 @@ fun EditSaleDialog(
     var laborBillText by remember {
         mutableStateOf(if (sale.laborBill > 0.0) BanglaFormat.formatDecimalPlain(sale.laborBill) else "")
     }
-    var paymentMode by remember {
-        mutableStateOf(if ((linkedPayment?.amount ?: 0.0) > 0.0) "CASH" else "DUE")
-    }
+    var paymentMode by remember { mutableStateOf(if (initialPaid > 0.5) "CASH" else "DUE") }
     var paidNowText by remember {
-        val initialPaid = linkedPayment?.amount ?: 0.0
         mutableStateOf(if (initialPaid > 0.0) BanglaFormat.formatDecimalPlain(initialPaid) else "")
     }
+    var dueText by remember {
+        mutableStateOf(if (initialDue > 0.0) BanglaFormat.formatDecimalPlain(initialDue) else "0")
+    }
+    var lastEditedField by remember { mutableStateOf("PAID") } // PAID or DUE
     var paidManuallyEdited by remember { mutableStateOf(true) }
     var paymentMethod by remember { mutableStateOf(linkedPayment?.method ?: PaymentMethod.CASH) }
     var forwardToCompany by remember {
         mutableStateOf(linkedPayment?.autoForwardedToCompany ?: state.raw.autoForwardToCompany)
     }
     var note by remember { mutableStateOf(sale.note) }
+    var confirmDelete by remember { mutableStateOf(false) }
 
     val lineRows = remember(saleWithItems.sale.id) {
         mutableStateListOf<EditableSaleLine>().apply {
@@ -182,12 +193,28 @@ fun EditSaleDialog(
     val eggTotal = validLines.sumOf { it.quantity * it.unitSellPrice }
     val laborBill = BanglaFormat.parseNumber(laborBillText).coerceAtLeast(0.0)
     val grandTotal = eggTotal + laborBill
+
     val paidNow = when {
         paymentMode == "CASH" && !paidManuallyEdited -> grandTotal
+        lastEditedField == "DUE" -> {
+            val typedDue = BanglaFormat.parseNumber(dueText).coerceAtLeast(0.0)
+            (grandTotal - typedDue).coerceAtLeast(0.0)
+        }
         else -> BanglaFormat.parseNumber(paidNowText).coerceAtLeast(0.0)
     }
-    val billDiff = grandTotal - paidNow
+    val billDiff = grandTotal - paidNow // > 0 বাকি, < 0 অগ্রিম
     val selectedClient = selectableClients.find { it.id == selectedClientId }
+
+    val displayPaid = when {
+        paymentMode == "CASH" && !paidManuallyEdited -> if (grandTotal > 0) BanglaFormat.formatDecimalPlain(grandTotal) else ""
+        lastEditedField == "DUE" -> if (paidNow > 0.0) BanglaFormat.formatDecimalPlain(paidNow) else ""
+        else -> paidNowText
+    }
+    val displayDue = when {
+        paymentMode == "CASH" && !paidManuallyEdited -> "0"
+        lastEditedField == "DUE" -> dueText
+        else -> BanglaFormat.formatDecimalPlain(billDiff.coerceAtLeast(0.0))
+    }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -197,7 +224,7 @@ fun EditSaleDialog(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 14.dp, vertical = 18.dp)
-                .heightIn(max = 720.dp),
+                .heightIn(max = 740.dp),
             shape = RoundedCornerShape(20.dp),
             color = MaterialTheme.colorScheme.surfaceContainerLowest,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
@@ -225,8 +252,13 @@ fun EditSaleDialog(
                             color = Color(0xFFD0F0E2),
                         )
                     }
-                    IconButton(onClick = onDismiss) {
-                        Icon(Icons.Rounded.Close, contentDescription = "বন্ধ করুন", tint = Color.White)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = { confirmDelete = true }) {
+                            Icon(Icons.Rounded.DeleteOutline, contentDescription = "স্লিপ বাতিল করুন", tint = Color(0xFFFFD6D1))
+                        }
+                        IconButton(onClick = onDismiss) {
+                            Icon(Icons.Rounded.Close, contentDescription = "বন্ধ করুন", tint = Color.White)
+                        }
                     }
                 }
 
@@ -363,9 +395,7 @@ fun EditSaleDialog(
                                     }
                                     if (lineRows.size > 1) {
                                         Spacer(Modifier.width(4.dp))
-                                        IconButton(
-                                            onClick = { lineRows.removeAt(index) },
-                                        ) {
+                                        IconButton(onClick = { lineRows.removeAt(index) }) {
                                             Icon(
                                                 Icons.Rounded.DeleteOutline,
                                                 contentDescription = "লাইন মুছে ফেলুন",
@@ -488,7 +518,9 @@ fun EditSaleDialog(
                                 .clickable {
                                     paymentMode = "CASH"
                                     paidManuallyEdited = false
-                                    paidNowText = ""
+                                    lastEditedField = "PAID"
+                                    paidNowText = if (grandTotal > 0) BanglaFormat.formatDecimalPlain(grandTotal) else ""
+                                    dueText = "0"
                                 },
                             color = if (isCash) ledgerColors.profitContainer else Color.Transparent,
                             border = if (isCash) BorderStroke(1.dp, ledgerColors.profit.copy(alpha = 0.5f)) else null,
@@ -501,7 +533,7 @@ fun EditSaleDialog(
                             ) {
                                 Icon(Icons.Rounded.Payments, contentDescription = null, tint = if (isCash) ledgerColors.profit else MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text("নগদ (Cash)", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = if (isCash) ledgerColors.profit else MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text("সম্পূর্ণ নগদ", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = if (isCash) ledgerColors.profit else MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
 
@@ -514,7 +546,9 @@ fun EditSaleDialog(
                                 .clickable {
                                     paymentMode = "DUE"
                                     paidManuallyEdited = true
+                                    lastEditedField = "PAID"
                                     paidNowText = ""
+                                    dueText = BanglaFormat.formatDecimalPlain(grandTotal)
                                 },
                             color = if (isDue) ledgerColors.dueContainer else Color.Transparent,
                             border = if (isDue) BorderStroke(1.dp, ledgerColors.due.copy(alpha = 0.5f)) else null,
@@ -527,38 +561,94 @@ fun EditSaleDialog(
                             ) {
                                 Icon(Icons.Rounded.ReceiptLong, contentDescription = null, tint = if (isDue) ledgerColors.due else MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text("বাকি (Due)", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = if (isDue) ledgerColors.due else MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text("সম্পূর্ণ বাকি", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = if (isDue) ledgerColors.due else MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
                     }
 
-                    val displayPaid = if (paymentMode == "CASH" && !paidManuallyEdited && grandTotal > 0) {
-                        BanglaFormat.formatDecimalPlain(grandTotal)
-                    } else paidNowText
+                    // Dual synced fields: জমা টাকা AND বাকি টাকা — user can edit EITHER directly!
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedTextField(
+                            value = displayPaid,
+                            onValueChange = { txt ->
+                                paidManuallyEdited = true
+                                lastEditedField = "PAID"
+                                paidNowText = txt
+                                val p = BanglaFormat.parseNumber(txt).coerceAtLeast(0.0)
+                                dueText = BanglaFormat.formatDecimalPlain((grandTotal - p).coerceAtLeast(0.0))
+                                paymentMode = if (p <= 0.5) "DUE" else "CASH"
+                            },
+                            label = { Text("জমা টাকা (৳)") },
+                            placeholder = { Text("০") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("edit_sale_paid_input"),
+                        )
+                        OutlinedTextField(
+                            value = displayDue,
+                            onValueChange = { txt ->
+                                paidManuallyEdited = true
+                                lastEditedField = "DUE"
+                                dueText = txt
+                                val d = BanglaFormat.parseNumber(txt).coerceAtLeast(0.0)
+                                val p = (grandTotal - d).coerceAtLeast(0.0)
+                                paidNowText = if (p > 0) BanglaFormat.formatDecimalPlain(p) else ""
+                                paymentMode = if (p <= 0.5) "DUE" else "CASH"
+                            },
+                            label = { Text("বাকি টাকা (৳)") },
+                            placeholder = { Text("০") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("edit_sale_due_input"),
+                        )
+                    }
 
-                    OutlinedTextField(
-                        value = displayPaid,
-                        onValueChange = {
-                            paidManuallyEdited = true
-                            paidNowText = it
-                        },
-                        label = { Text("বিক্রির সাথে জমা (৳)") },
-                        placeholder = { Text("০ (সম্পূর্ণ বাকি)") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        trailingIcon = {
-                            if (grandTotal > 0) {
-                                TextButton(onClick = {
-                                    paymentMode = "CASH"
-                                    paidManuallyEdited = false
-                                    paidNowText = ""
-                                }) {
-                                    Text("সম্পূর্ণ")
+                    // Instant one-tap clear stuck Advance/Overpayment button!
+                    if (billDiff < -0.5) {
+                        Surface(
+                            color = ledgerColors.warningContainer,
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, ledgerColors.warning.copy(alpha = 0.5f)),
+                        ) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth().padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(Icons.Rounded.Warning, contentDescription = null, tint = ledgerColors.warning, modifier = Modifier.size(18.dp))
+                                    Text(
+                                        text = "জমা বিলের চেয়ে ${BanglaFormat.formatTaka(abs(billDiff))} বেশি (অগ্রিম হয়ে যাচ্ছে)!",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = ledgerColors.warning,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                }
+                                TextButton(
+                                    onClick = {
+                                        paymentMode = "CASH"
+                                        paidManuallyEdited = false
+                                        lastEditedField = "PAID"
+                                        paidNowText = BanglaFormat.formatDecimalPlain(grandTotal)
+                                        dueText = "0"
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                    modifier = Modifier.testTag("edit_sale_clear_advance_btn"),
+                                ) {
+                                    Text("অগ্রিম কাটুন (জমা = মোট বিল ${BanglaFormat.formatTaka(grandTotal)})", fontWeight = FontWeight.Bold)
                                 }
                             }
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+                        }
+                    }
 
                     if (paidNow > 0) {
                         PaymentMethodChips(selectedMethod = paymentMethod, onSelect = { paymentMethod = it })
@@ -650,14 +740,27 @@ fun EditSaleDialog(
             }
         }
     }
+
+    if (confirmDelete) {
+        ConfirmActionDialog(
+            title = "বিক্রি স্লিপ বাতিল করবেন?",
+            message = "${sale.txCode} (${BanglaFormat.formatTaka(sale.totalAmount)}) বাতিল করলে স্টক, জমা, বাকি ও কোম্পানির যুক্ত পরিশোধ পুনঃগণনা হবে।",
+            confirmLabel = "হ্যাঁ, বাতিল করুন",
+            isDestructive = true,
+            onConfirm = { onDelete(sale) },
+            onDismiss = { confirmDelete = false },
+        )
+    }
 }
 
 @Composable
 fun EditClientPaymentDialog(
     payment: ClientPaymentEntity,
     clientName: String,
+    currentClientDue: Double,
     isSaving: Boolean,
     onDismiss: () -> Unit,
+    onDelete: (ClientPaymentEntity) -> Unit,
     onSave: (
         existing: ClientPaymentEntity,
         newDateKey: String,
@@ -667,23 +770,38 @@ fun EditClientPaymentDialog(
         newNote: String,
     ) -> Unit,
 ) {
+    val ledgerColors = LocalLedgerColors.current
     var dateKey by remember { mutableStateOf(payment.dateKey) }
     var amountText by remember { mutableStateOf(BanglaFormat.formatDecimalPlain(payment.amount)) }
     var method by remember { mutableStateOf(payment.method) }
     var forwardToCompany by remember { mutableStateOf(payment.autoForwardedToCompany) }
     var note by remember { mutableStateOf(payment.note) }
+    var confirmDelete by remember { mutableStateOf(false) }
+
     val amountValue = BanglaFormat.parseNumber(amountText)
+    // Client balance if this payment were removed:
+    val dueWithoutThisPayment = currentClientDue + payment.amount
+    val projectedDue = dueWithoutThisPayment - amountValue
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
-            Column {
-                Text("পেমেন্ট স্লিপ এডিট করুন", fontWeight = FontWeight.Bold)
-                Text(
-                    "$clientName • ${payment.txCode}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("পেমেন্ট স্লিপ এডিট করুন", fontWeight = FontWeight.Bold)
+                    Text(
+                        "$clientName • ${payment.txCode}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                IconButton(onClick = { confirmDelete = true }) {
+                    Icon(Icons.Rounded.DeleteOutline, contentDescription = "পেমেন্ট মুছে ফেলুন", tint = ledgerColors.due)
+                }
             }
         },
         text = {
@@ -700,6 +818,29 @@ fun EditClientPaymentDialog(
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     modifier = Modifier.fillMaxWidth().testTag("edit_client_payment_amount_input"),
                 )
+                Surface(
+                    color = if (projectedDue < -0.5) ledgerColors.warningContainer else MaterialTheme.colorScheme.surfaceContainerLow,
+                    shape = RoundedCornerShape(10.dp),
+                ) {
+                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        when {
+                            projectedDue > 0.5 -> LedgerSummaryRow("এডিটের পর বকেয়া", BanglaFormat.formatTaka(projectedDue), ledgerColors.due, bold = true)
+                            projectedDue < -0.5 -> LedgerSummaryRow("এডিটের পর অগ্রিম জমা", BanglaFormat.formatTaka(-projectedDue), ledgerColors.warning, bold = true)
+                            else -> LedgerSummaryRow("এডিটের পর হিসাব", "পরিশোধিত (৳০)", ledgerColors.profit, bold = true)
+                        }
+                        if (projectedDue < -0.5 && dueWithoutThisPayment > 0.0) {
+                            TextButton(
+                                onClick = { amountText = BanglaFormat.formatDecimalPlain(dueWithoutThisPayment) },
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                            ) {
+                                Text(
+                                    "অগ্রিম কেটে ${BanglaFormat.formatTaka(dueWithoutThisPayment)} সেট করুন (হিসাব = ৳০)",
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                        }
+                    }
+                }
                 Text("পেমেন্ট মাধ্যম", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
                 PaymentMethodChips(selectedMethod = method, onSelect = { method = it })
                 Row(
@@ -738,13 +879,26 @@ fun EditClientPaymentDialog(
             TextButton(onClick = onDismiss) { Text("বাতিল") }
         },
     )
+
+    if (confirmDelete) {
+        ConfirmActionDialog(
+            title = "পেমেন্ট মুছে ফেলবেন?",
+            message = "${payment.txCode} (${BanglaFormat.formatTaka(payment.amount)}) মুছলে ক্লায়েন্টের বকেয়া/অগ্রিম সাথে সাথে আপডেট হবে।",
+            confirmLabel = "হ্যাঁ, মুছুন",
+            isDestructive = true,
+            onConfirm = { onDelete(payment) },
+            onDismiss = { confirmDelete = false },
+        )
+    }
 }
 
 @Composable
 fun EditCompanyPaymentDialog(
     payment: CompanyPaymentEntity,
+    currentCompanyDue: Double,
     isSaving: Boolean,
     onDismiss: () -> Unit,
+    onDelete: (CompanyPaymentEntity) -> Unit,
     onSave: (
         existing: CompanyPaymentEntity,
         newDateKey: String,
@@ -753,22 +907,38 @@ fun EditCompanyPaymentDialog(
         newNote: String,
     ) -> Unit,
 ) {
+    val ledgerColors = LocalLedgerColors.current
     var dateKey by remember { mutableStateOf(payment.dateKey) }
     var amountText by remember { mutableStateOf(BanglaFormat.formatDecimalPlain(payment.amount)) }
     var method by remember { mutableStateOf(payment.method) }
     var note by remember { mutableStateOf(payment.note) }
+    var confirmDelete by remember { mutableStateOf(false) }
+
     val amountValue = BanglaFormat.parseNumber(amountText)
+    val dueWithoutThisPayment = currentCompanyDue + payment.amount
+    val projectedDue = dueWithoutThisPayment - amountValue
+    val isLinkedToClient = !payment.linkedClientPaymentId.isNullOrBlank()
+    val isLinkedToPurchase = !payment.linkedPurchaseId.isNullOrBlank()
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
-            Column {
-                Text("কোম্পানি পরিশোধ এডিট", fontWeight = FontWeight.Bold)
-                Text(
-                    payment.txCode,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("কোম্পানি পরিশোধ এডিট", fontWeight = FontWeight.Bold)
+                    Text(
+                        payment.txCode,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                IconButton(onClick = { confirmDelete = true }) {
+                    Icon(Icons.Rounded.DeleteOutline, contentDescription = "পরিশোধ মুছুন", tint = ledgerColors.due)
+                }
             }
         },
         text = {
@@ -776,6 +946,23 @@ fun EditCompanyPaymentDialog(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
+                if (isLinkedToClient || isLinkedToPurchase) {
+                    Surface(
+                        color = ledgerColors.hatchingSectorContainer.copy(alpha = 0.65f),
+                        shape = RoundedCornerShape(10.dp),
+                    ) {
+                        Text(
+                            text = if (isLinkedToClient) {
+                                "এটি ক্লায়েন্টের পেমেন্ট থেকে যুক্ত — এখানে এডিট করলে মূল ক্লায়েন্ট পেমেন্টও আপডেট হবে।"
+                            } else {
+                                "এটি কোম্পানি ক্রয়ের সাথে যুক্ত — এখানে এডিট করলে মূল ক্রয়ের পরিশোধও আপডেট হবে।"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ledgerColors.hatchingSector,
+                            modifier = Modifier.padding(10.dp),
+                        )
+                    }
+                }
                 DateSelectorField("পরিশোধের তারিখ", dateKey, onDateSelected = { dateKey = it })
                 OutlinedTextField(
                     value = amountText,
@@ -785,6 +972,29 @@ fun EditCompanyPaymentDialog(
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     modifier = Modifier.fillMaxWidth().testTag("edit_company_payment_amount_input"),
                 )
+                Surface(
+                    color = if (projectedDue < -0.5) ledgerColors.warningContainer else MaterialTheme.colorScheme.surfaceContainerLow,
+                    shape = RoundedCornerShape(10.dp),
+                ) {
+                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        when {
+                            projectedDue > 0.5 -> LedgerSummaryRow("এডিটের পর কোম্পানির বাকি", BanglaFormat.formatTaka(projectedDue), ledgerColors.due, bold = true)
+                            projectedDue < -0.5 -> LedgerSummaryRow("এডিটের পর কোম্পানিতে অগ্রিম", BanglaFormat.formatTaka(-projectedDue), ledgerColors.warning, bold = true)
+                            else -> LedgerSummaryRow("এডিটের পর হিসাব", "পরিশোধিত (৳০)", ledgerColors.profit, bold = true)
+                        }
+                        if (projectedDue < -0.5 && dueWithoutThisPayment > 0.0) {
+                            TextButton(
+                                onClick = { amountText = BanglaFormat.formatDecimalPlain(dueWithoutThisPayment) },
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                            ) {
+                                Text(
+                                    "অগ্রিম কেটে ${BanglaFormat.formatTaka(dueWithoutThisPayment)} সেট করুন",
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                        }
+                    }
+                }
                 Text("পরিশোধের মাধ্যম", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
                 PaymentMethodChips(selectedMethod = method, onSelect = { method = it })
                 OutlinedTextField(
@@ -802,6 +1012,178 @@ fun EditCompanyPaymentDialog(
                 enabled = !isSaving && amountValue > 0.0,
                 modifier = Modifier.testTag("save_edit_company_payment_btn"),
             ) { Text("আপডেট করুন") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("বাতিল") }
+        },
+    )
+
+    if (confirmDelete) {
+        ConfirmActionDialog(
+            title = "কোম্পানি পরিশোধ মুছবেন?",
+            message = "${payment.txCode} (${BanglaFormat.formatTaka(payment.amount)}) মুছলে কোম্পানির বাকি ও যুক্ত এন্ট্রি সাথে সাথে আপডেট হবে।",
+            confirmLabel = "হ্যাঁ, মুছুন",
+            isDestructive = true,
+            onConfirm = { onDelete(payment) },
+            onDismiss = { confirmDelete = false },
+        )
+    }
+}
+
+/**
+ * Direct Due / Advance / Settled (৳0) Editor for both Clients and Company.
+ * Lets users edit any stuck due or clear any unwanted advance in one tap.
+ */
+@Composable
+fun EditBalanceDialog(
+    title: String,
+    subtitle: String,
+    currentTotalDue: Double,
+    currentAdjustment: Double,
+    dueLabel: String = "বকেয়া (Due)",
+    advanceLabel: String = "অগ্রিম (Advance)",
+    isSaving: Boolean,
+    onDismiss: () -> Unit,
+    onResetAdjustment: () -> Unit,
+    onSaveTargetDue: (Double) -> Unit,
+) {
+    val ledgerColors = LocalLedgerColors.current
+    val initialMode = when {
+        currentTotalDue > 0.5 -> "DUE"
+        currentTotalDue < -0.5 -> "ADVANCE"
+        else -> "ZERO"
+    }
+    var mode by remember { mutableStateOf(initialMode) }
+    var amountText by remember {
+        mutableStateOf(
+            if (abs(currentTotalDue) > 0.5) BanglaFormat.formatDecimalPlain(abs(currentTotalDue)) else ""
+        )
+    }
+
+    val typedAmt = BanglaFormat.parseNumber(amountText).coerceAtLeast(0.0)
+    val targetDue = when (mode) {
+        "DUE" -> typedAmt
+        "ADVANCE" -> -typedAmt
+        else -> 0.0
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Column {
+                Text(title, fontWeight = FontWeight.Bold)
+                Text(
+                    subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    shape = RoundedCornerShape(10.dp),
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth().padding(10.dp)) {
+                        when {
+                            currentTotalDue > 0.5 -> LedgerSummaryRow("বর্তমান $dueLabel", BanglaFormat.formatTaka(currentTotalDue), ledgerColors.due, bold = true)
+                            currentTotalDue < -0.5 -> LedgerSummaryRow("বর্তমান $advanceLabel", BanglaFormat.formatTaka(-currentTotalDue), ledgerColors.profit, bold = true)
+                            else -> LedgerSummaryRow("বর্তমান হিসাব", "পরিশোধিত (৳০)", ledgerColors.profit, bold = true)
+                        }
+                        if (abs(currentAdjustment) > 0.5) {
+                            LedgerSummaryRow(
+                                "আগের সমন্বয়",
+                                (if (currentAdjustment > 0) "+" else "−") + BanglaFormat.formatTaka(abs(currentAdjustment)),
+                                ledgerColors.warning,
+                            )
+                        }
+                    }
+                }
+
+                Text("নতুন হিসাব কী হবে?", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    FilterChip(
+                        selected = mode == "ZERO",
+                        onClick = {
+                            mode = "ZERO"
+                            amountText = ""
+                        },
+                        label = { Text("৳০ (ক্লিয়ার)", maxLines = 1) },
+                        modifier = Modifier.weight(1f).testTag("balance_mode_zero"),
+                    )
+                    FilterChip(
+                        selected = mode == "DUE",
+                        onClick = { mode = "DUE" },
+                        label = { Text("বাকি", maxLines = 1) },
+                        modifier = Modifier.weight(1f).testTag("balance_mode_due"),
+                    )
+                    FilterChip(
+                        selected = mode == "ADVANCE",
+                        onClick = { mode = "ADVANCE" },
+                        label = { Text("অগ্রিম", maxLines = 1) },
+                        modifier = Modifier.weight(1f).testTag("balance_mode_advance"),
+                    )
+                }
+
+                if (mode != "ZERO") {
+                    OutlinedTextField(
+                        value = amountText,
+                        onValueChange = { amountText = it },
+                        label = {
+                            Text(if (mode == "DUE") "নতুন $dueLabel (৳)" else "নতুন $advanceLabel (৳)")
+                        },
+                        placeholder = { Text("০") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        textStyle = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        modifier = Modifier.fillMaxWidth().testTag("edit_balance_amount_input"),
+                    )
+                }
+
+                Surface(
+                    color = when {
+                        targetDue > 0.5 -> ledgerColors.dueContainer.copy(alpha = 0.55f)
+                        else -> ledgerColors.profitContainer.copy(alpha = 0.65f)
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth().padding(10.dp)) {
+                        when {
+                            targetDue > 0.5 -> LedgerSummaryRow("নতুন হিসাব ($dueLabel)", BanglaFormat.formatTaka(targetDue), ledgerColors.due, bold = true)
+                            targetDue < -0.5 -> LedgerSummaryRow("নতুন হিসাব ($advanceLabel)", BanglaFormat.formatTaka(-targetDue), ledgerColors.profit, bold = true)
+                            else -> LedgerSummaryRow("নতুন হিসাব", "সম্পূর্ণ পরিশোধিত (৳০)", ledgerColors.profit, bold = true)
+                        }
+                    }
+                }
+
+                if (abs(currentAdjustment) > 0.5) {
+                    TextButton(
+                        onClick = onResetAdjustment,
+                        colors = ButtonDefaults.textButtonColors(contentColor = ledgerColors.warning),
+                        modifier = Modifier.testTag("reset_balance_adjustment_btn"),
+                    ) {
+                        Icon(Icons.Rounded.RestartAlt, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("আগের সমন্বয় মুছে মূল হিসাবে ফিরুন")
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onSaveTargetDue(targetDue) },
+                enabled = !isSaving,
+                modifier = Modifier.testTag("save_edit_balance_btn"),
+            ) {
+                Text(if (mode == "ZERO") "৳০ সেট করুন" else "সংরক্ষণ করুন", fontWeight = FontWeight.Bold)
+            }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("বাতিল") }

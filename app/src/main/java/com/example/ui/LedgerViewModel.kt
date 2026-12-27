@@ -64,6 +64,8 @@ sealed class EditSlipTarget {
     data class ClientPayment(val payment: ClientPaymentEntity) : EditSlipTarget()
     data class CompanyPurchase(val purchase: CompanyPurchaseEntity) : EditSlipTarget()
     data class CompanyPayment(val payment: CompanyPaymentEntity) : EditSlipTarget()
+    data class ClientBalance(val summary: ClientSummary) : EditSlipTarget()
+    data object CompanyBalance : EditSlipTarget()
 }
 
 class LedgerViewModel(application: Application) : AndroidViewModel(application) {
@@ -201,15 +203,15 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
             postMessage("বাতিল করা পেমেন্ট এডিট করা যাবে না।")
             return
         }
-        if (!payment.linkedClientPaymentId.isNullOrBlank()) {
-            postMessage("এই পরিশোধটি ক্লায়েন্টের পেমেন্ট থেকে স্বয়ংক্রিয়ভাবে যুক্ত — মূল ক্লায়েন্ট পেমেন্টটি এডিট করুন।")
-            return
-        }
-        if (!payment.linkedPurchaseId.isNullOrBlank()) {
-            postMessage("এই পরিশোধটি কোম্পানি ক্রয়ের সাথে যুক্ত — মূল ক্রয় স্লিপটি এডিট করুন।")
-            return
-        }
         _activeEditTarget.value = EditSlipTarget.CompanyPayment(payment)
+    }
+
+    fun startEditClientBalance(summary: ClientSummary) {
+        _activeEditTarget.value = EditSlipTarget.ClientBalance(summary)
+    }
+
+    fun startEditCompanyBalance() {
+        _activeEditTarget.value = EditSlipTarget.CompanyBalance
     }
 
     fun dismissEditTarget() {
@@ -244,10 +246,7 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
         _activeReceiptSlip.value = ReceiptImageGenerator.fromCompanyPayment(
             current.raw, payment, current.companySummary.totalDueAmount
         )
-        val isDirectlyEditable = !payment.isCancelled &&
-            payment.linkedClientPaymentId.isNullOrBlank() &&
-            payment.linkedPurchaseId.isNullOrBlank()
-        _activeReceiptTarget.value = if (isDirectlyEditable) EditSlipTarget.CompanyPayment(payment) else null
+        _activeReceiptTarget.value = if (!payment.isCancelled) EditSlipTarget.CompanyPayment(payment) else null
     }
 
     private fun runAction(
@@ -305,6 +304,52 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
     fun toggleClientArchive(client: ClientEntity, archive: Boolean) =
         runAction(if (archive) "ক্লায়েন্ট আর্কাইভ করা হয়েছে" else "ক্লায়েন্ট পুনরায় সক্রিয় হয়েছে") {
             repository.toggleClientArchive(client, archive)
+        }
+
+    fun saveClientBalance(
+        summary: ClientSummary,
+        targetDue: Double,
+        onDone: () -> Unit = {},
+    ) {
+        val newAdjustment = targetDue - summary.rawNetDue
+        val label = when {
+            targetDue > 0.5 -> "বকেয়া ${BanglaFormat.formatTaka(targetDue)}"
+            targetDue < -0.5 -> "অগ্রিম ${BanglaFormat.formatTaka(-targetDue)}"
+            else -> "পরিশোধিত (৳০)"
+        }
+        runAction("${summary.client.name}-এর হিসাব আপডেট: $label", onDone) {
+            repository.updateClientBalanceAdjustment(summary.client, newAdjustment, label)
+            _activeEditTarget.value = null
+        }
+    }
+
+    fun resetClientBalanceAdjustment(summary: ClientSummary) =
+        runAction("${summary.client.name}-এর হিসাব সমন্বয় রিসেট হয়েছে") {
+            repository.updateClientBalanceAdjustment(summary.client, 0.0, "রিসেট (মূল হিসাবে ফেরা)")
+            _activeEditTarget.value = null
+        }
+
+    fun saveCompanyBalance(
+        targetDue: Double,
+        onDone: () -> Unit = {},
+    ) {
+        val cs = ledgerState.value.companySummary
+        val newAdjustment = targetDue - cs.rawNetDue
+        val label = when {
+            targetDue > 0.5 -> "কোম্পানির পাওনা ${BanglaFormat.formatTaka(targetDue)}"
+            targetDue < -0.5 -> "কোম্পানিতে অগ্রিম ${BanglaFormat.formatTaka(-targetDue)}"
+            else -> "পরিশোধিত (৳০)"
+        }
+        runAction("কোম্পানির হিসাব আপডেট: $label", onDone) {
+            repository.updateCompanyBalanceAdjustment(newAdjustment, label)
+            _activeEditTarget.value = null
+        }
+    }
+
+    fun resetCompanyBalanceAdjustment() =
+        runAction("কোম্পানির হিসাব সমন্বয় রিসেট হয়েছে") {
+            repository.updateCompanyBalanceAdjustment(0.0, "রিসেট (মূল হিসাবে ফেরা)")
+            _activeEditTarget.value = null
         }
 
     fun saveSale(
@@ -386,6 +431,13 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
     fun cancelSale(sale: SaleEntity, reason: String = "ভুল এন্ট্রি বাতিল") =
         runAction("বিক্রি এন্ট্রি বাতিল ও হিসাব পুনঃগণনা হয়েছে") {
             repository.cancelSale(sale, reason)
+            val edit = _activeEditTarget.value
+            if (edit is EditSlipTarget.Sale && edit.saleWithItems.sale.id == sale.id) _activeEditTarget.value = null
+            val receipt = _activeReceiptTarget.value
+            if (receipt is EditSlipTarget.Sale && receipt.saleWithItems.sale.id == sale.id) {
+                _activeReceiptSlip.value = null
+                _activeReceiptTarget.value = null
+            }
         }
 
     fun saveClientPayment(
@@ -448,6 +500,13 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
     fun cancelClientPayment(payment: ClientPaymentEntity) =
         runAction("পেমেন্ট বাতিল ও বকেয়া পুনঃগণনা হয়েছে") {
             repository.cancelClientPayment(payment)
+            val edit = _activeEditTarget.value
+            if (edit is EditSlipTarget.ClientPayment && edit.payment.id == payment.id) _activeEditTarget.value = null
+            val receipt = _activeReceiptTarget.value
+            if (receipt is EditSlipTarget.ClientPayment && receipt.payment.id == payment.id) {
+                _activeReceiptSlip.value = null
+                _activeReceiptTarget.value = null
+            }
         }
 
     fun saveCompanyPurchase(
@@ -501,6 +560,7 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
         newLaborBill: Double = purchase.laborBill,
         newPaidAmount: Double,
         newNote: String,
+        newCompanyName: String = purchase.companyName,
         onDone: () -> Unit = {},
     ) = runAction("ক্রয়মূল্য, লেবার বিল ও কোম্পানির পাওনা পুনঃগণনা হয়েছে", onDone) {
         repository.updateCompanyPurchase(
@@ -511,6 +571,7 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
             newLaborBill = newLaborBill,
             newPaidAmount = newPaidAmount,
             newNote = newNote,
+            newCompanyName = newCompanyName,
         )
         val freshRaw = repository.getRawSnapshotOnce()
         val freshState = BusinessCalculator.compute(freshRaw)
@@ -528,6 +589,13 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
     fun cancelCompanyPurchase(purchase: CompanyPurchaseEntity) =
         runAction("কোম্পানি ক্রয় বাতিল ও স্টক পুনঃগণনা হয়েছে") {
             repository.cancelCompanyPurchase(purchase)
+            val edit = _activeEditTarget.value
+            if (edit is EditSlipTarget.CompanyPurchase && edit.purchase.id == purchase.id) _activeEditTarget.value = null
+            val receipt = _activeReceiptTarget.value
+            if (receipt is EditSlipTarget.CompanyPurchase && receipt.purchase.id == purchase.id) {
+                _activeReceiptSlip.value = null
+                _activeReceiptTarget.value = null
+            }
         }
 
     fun saveCompanyPayment(
@@ -579,6 +647,13 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
     fun cancelCompanyPayment(payment: CompanyPaymentEntity) =
         runAction("কোম্পানি পেমেন্ট বাতিল করা হয়েছে") {
             repository.cancelCompanyPayment(payment)
+            val edit = _activeEditTarget.value
+            if (edit is EditSlipTarget.CompanyPayment && edit.payment.id == payment.id) _activeEditTarget.value = null
+            val receipt = _activeReceiptTarget.value
+            if (receipt is EditSlipTarget.CompanyPayment && receipt.payment.id == payment.id) {
+                _activeReceiptSlip.value = null
+                _activeReceiptTarget.value = null
+            }
         }
 
     fun saveStockAdjustment(
@@ -592,6 +667,16 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
         runAction("স্টক সমন্বয় সংরক্ষিত হয়েছে", onDone) {
             repository.addStockAdjustment(category, dateKey, quantityChange, reason, idempotencyId)
         }
+    }
+
+    fun updateStockAdjustment(
+        existing: StockAdjustmentEntity,
+        newDateKey: String,
+        newQuantityChange: Int,
+        newReason: String,
+        onDone: () -> Unit = {},
+    ) = runAction("স্টক সমন্বয় আপডেট হয়েছে", onDone) {
+        repository.updateStockAdjustment(existing, newDateKey, newQuantityChange, newReason)
     }
 
     fun cancelStockAdjustment(adj: StockAdjustmentEntity) =
@@ -611,6 +696,18 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
         runAction("খরচ যোগ হয়েছে, নিট লাভ আপডেট হয়েছে", onDone) {
             repository.addExpense(dateKey, category, title, amount, note, idempotencyId)
         }
+    }
+
+    fun updateExpense(
+        existing: ExpenseEntity,
+        newDateKey: String,
+        newCategory: String,
+        newTitle: String,
+        newAmount: Double,
+        newNote: String,
+        onDone: () -> Unit = {},
+    ) = runAction("খরচের হিসাব আপডেট হয়েছে", onDone) {
+        repository.updateExpense(existing, newDateKey, newCategory, newTitle, newAmount, newNote)
     }
 
     fun cancelExpense(expense: ExpenseEntity) =

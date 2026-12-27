@@ -20,6 +20,8 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -30,6 +32,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -58,6 +61,7 @@ fun ProfitLossScreen(
     state: ComputedLedgerState,
     isSaving: Boolean,
     onAddExpense: (dateKey: String, category: String, title: String, amount: Double, note: String, onDone: () -> Unit) -> Unit,
+    onUpdateExpense: (existing: ExpenseEntity, newDateKey: String, newCategory: String, newTitle: String, newAmount: Double, newNote: String, onDone: () -> Unit) -> Unit,
     onCancelExpense: (ExpenseEntity) -> Unit,
     onError: (String) -> Unit,
     modifier: Modifier = Modifier,
@@ -73,6 +77,7 @@ fun ProfitLossScreen(
     var expTitle by remember { mutableStateOf("") }
     var expAmountText by remember { mutableStateOf("") }
     var expNote by remember { mutableStateOf("") }
+    var editingExpense by remember { mutableStateOf<ExpenseEntity?>(null) }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -256,6 +261,12 @@ fun ProfitLossScreen(
                                 color = ledgerColors.due,
                             )
                             if (!exp.isCancelled) {
+                                IconButton(
+                                    onClick = { editingExpense = exp },
+                                    modifier = Modifier.testTag("edit_expense_${exp.id}"),
+                                ) {
+                                    Icon(Icons.Rounded.Edit, contentDescription = "খরচ এডিট করুন", tint = MaterialTheme.colorScheme.primary)
+                                }
                                 IconButton(onClick = { onCancelExpense(exp) }) {
                                     Icon(Icons.Rounded.DeleteOutline, contentDescription = "খরচ বাতিল", tint = ledgerColors.due)
                                 }
@@ -268,4 +279,87 @@ fun ProfitLossScreen(
 
         item { Spacer(Modifier.height(16.dp)) }
     }
+
+    editingExpense?.let { exp ->
+        EditExpenseDialog(
+            expense = exp,
+            isSaving = isSaving,
+            onDismiss = { editingExpense = null },
+            onSave = { newDate, newCat, newTitle, newAmount, newNote ->
+                onUpdateExpense(exp, newDate, newCat, newTitle, newAmount, newNote) {
+                    editingExpense = null
+                }
+            },
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun EditExpenseDialog(
+    expense: ExpenseEntity,
+    isSaving: Boolean,
+    onDismiss: () -> Unit,
+    onSave: (dateKey: String, category: String, title: String, amount: Double, note: String) -> Unit,
+) {
+    var dateKey by remember { mutableStateOf(expense.dateKey) }
+    var category by remember { mutableStateOf(expense.category) }
+    var title by remember { mutableStateOf(expense.title) }
+    var amountText by remember { mutableStateOf(BanglaFormat.formatDecimalPlain(expense.amount)) }
+    var note by remember { mutableStateOf(expense.note) }
+    val amt = BanglaFormat.parseNumber(amountText)
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("খরচের হিসাব এডিট (${expense.txCode})", fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                DateSelectorField("খরচের তারিখ", dateKey, onDateSelected = { dateKey = it })
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    ExpenseCategory.all.forEach { cat ->
+                        FilterChip(
+                            selected = category == cat,
+                            onClick = { category = cat },
+                            label = { Text(ExpenseCategory.labelBn(cat)) },
+                        )
+                    }
+                }
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it },
+                    label = { Text("খরচের বিবরণ") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = amountText,
+                    onValueChange = { amountText = it },
+                    label = { Text("টাকার পরিমাণ (৳)") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    modifier = Modifier.fillMaxWidth().testTag("edit_expense_amount_input"),
+                )
+                OutlinedTextField(
+                    value = note,
+                    onValueChange = { note = it },
+                    label = { Text("মন্তব্য (ঐচ্ছিক)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onSave(dateKey, category, title, amt, note) },
+                enabled = !isSaving && title.isNotBlank() && amt > 0.0,
+                modifier = Modifier.testTag("save_edit_expense_btn"),
+            ) { Text("আপডেট করুন") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("বাতিল") }
+        },
+    )
 }

@@ -67,6 +67,7 @@ object BackupSerializer {
                         put("phone", c.phone)
                         put("address", c.address)
                         put("isArchived", c.isArchived)
+                        put("balanceAdjustment", c.balanceAdjustment)
                         put("createdAt", c.createdAt)
                         put("updatedAt", c.updatedAt)
                     })
@@ -266,6 +267,7 @@ object BackupSerializer {
                 phone = o.optString("phone"),
                 address = o.optString("address"),
                 isArchived = o.optBoolean("isArchived", false),
+                balanceAdjustment = o.optDouble("balanceAdjustment", 0.0),
                 createdAt = o.optLong("createdAt"),
                 updatedAt = o.optLong("updatedAt"),
             )

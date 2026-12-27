@@ -234,10 +234,11 @@ object BusinessCalculator {
                 hatchingSalesTotal = hatchingTotal,
                 totalSales = totalSales,
                 totalPaid = totalPaid,
-                totalDue = totalSales - totalPaid,
+                totalDue = (totalSales - totalPaid) + client.balanceAdjustment,
                 totalEggsBought = eggsBought,
                 lastActivityDateKey = lastActivity,
                 totalLaborBill = totalLabor,
+                balanceAdjustment = client.balanceAdjustment,
             )
         }
 
@@ -248,6 +249,7 @@ object BusinessCalculator {
         val totalCompanyPaidAmount = activeCompanyPayments.sumOf { it.amount }
         val paidFromClientsAmount = activeCompanyPayments.filter { !it.linkedClientPaymentId.isNullOrBlank() }.sumOf { it.amount }
         val paidDirectAmount = totalCompanyPaidAmount - paidFromClientsAmount
+        val companyAdj = raw.companyBalanceAdjustment
         val companySummary = CompanySummary(
             companyName = raw.companyName,
             totalPurchasedQty = totalCompanyPurchasedQty,
@@ -255,10 +257,11 @@ object BusinessCalculator {
             totalPaidAmount = totalCompanyPaidAmount,
             paidFromClientsAmount = paidFromClientsAmount,
             paidDirectAmount = paidDirectAmount,
-            totalDueAmount = totalCompanyPurchaseAmount - totalCompanyPaidAmount,
+            totalDueAmount = (totalCompanyPurchaseAmount - totalCompanyPaidAmount) + companyAdj,
             activePurchaseCount = activePurchases.size,
             activePaymentCount = activeCompanyPayments.size,
             totalLaborBill = totalCompanyLaborBill,
+            balanceAdjustment = companyAdj,
         )
 
         // Dashboard metrics

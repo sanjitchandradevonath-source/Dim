@@ -346,4 +346,69 @@ class BusinessCalculatorTest {
         assertEquals(1800.0, sale.dueAtSale, 0.001)
         assertEquals(1800.0, state.clientSummaryById("c1")!!.dueAmount, 0.001)
     }
+
+    @Test
+    fun balanceAdjustment_clearsStuckAdvanceSetsExactDueAndPreservesRawBalance() {
+        val baseRaw = RawLedgerData(
+            categories = DefaultCategories.all,
+            clients = listOf(ClientEntity("c1", "কামাল", balanceAdjustment = 0.0)),
+            companyPurchases = listOf(
+                CompanyPurchaseEntity(
+                    "p1", "CP-1", "কোম্পানি", 1L, "2026-12-26",
+                    "reg_good", "গুড", EggSector.REGULAR,
+                    100, 10.0, 1000.0, 0.0, createdAt = 1L,
+                ),
+            ),
+            companyPayments = listOf(
+                // Overpaid company by 400 -> rawNetDue = -400 (advance 400)
+                CompanyPaymentEntity("kp1", "KP-1", null, null, 1L, "2026-12-26", 1400.0, PaymentMethod.CASH, createdAt = 2L),
+            ),
+            sales = listOf(
+                // Client bill 1000, paid 1500 -> rawNetDue = -500 (advance 500)
+                SaleEntity("s1", "SL-1", "c1", 1L, "2026-12-26", EggSector.REGULAR, 1000.0, 800.0, createdAt = 3L),
+            ),
+            saleItems = listOf(
+                SaleItemEntity(1L, "s1", "reg_good", "গুড", 100, 10.0, 8.0, 1000.0, 800.0),
+            ),
+            clientPayments = listOf(
+                ClientPaymentEntity("pm1", "PM-1", "c1", 1L, "2026-12-26", 1500.0, PaymentMethod.CASH, createdAt = 4L),
+            ),
+        )
+
+        val rawState = BusinessCalculator.compute(baseRaw, todayKey = "2026-12-26")
+        assertEquals(-500.0, rawState.clientSummaryById("c1")!!.totalDue, 0.001)
+        assertEquals(true, rawState.clientSummaryById("c1")!!.hasAdvance)
+        assertEquals(-400.0, rawState.companySummary.totalDueAmount, 0.001)
+        assertEquals(true, rawState.companySummary.hasAdvance)
+
+        // Clear both stuck advances to 0 using balanceAdjustment (+500 client, +400 company)
+        val clearedRaw = baseRaw.copy(
+            clients = listOf(ClientEntity("c1", "কামাল", balanceAdjustment = 500.0)),
+            settings = mapOf(com.example.data.local.SettingKeys.COMPANY_BALANCE_ADJUSTMENT to "400.0"),
+        )
+        val clearedState = BusinessCalculator.compute(clearedRaw, todayKey = "2026-12-26")
+        val kamalCleared = clearedState.clientSummaryById("c1")!!
+        assertEquals(-500.0, kamalCleared.rawNetDue, 0.001)
+        assertEquals(0.0, kamalCleared.totalDue, 0.001)
+        assertEquals(false, kamalCleared.hasAdvance)
+        assertEquals(false, kamalCleared.hasDue)
+        assertEquals(0.0, clearedState.dashboard.totalClientAdvance, 0.001)
+        assertEquals(0.0, clearedState.dashboard.totalClientDue, 0.001)
+
+        assertEquals(-400.0, clearedState.companySummary.rawNetDue, 0.001)
+        assertEquals(0.0, clearedState.companySummary.totalDueAmount, 0.001)
+        assertEquals(false, clearedState.companySummary.hasAdvance)
+        assertEquals(false, clearedState.companySummary.hasDue)
+
+        // Set exact custom due: client due = 750 (adj = 750 - (-500) = 1250), company due = 200 (adj = 200 - (-400) = 600)
+        val customDueRaw = baseRaw.copy(
+            clients = listOf(ClientEntity("c1", "কামাল", balanceAdjustment = 1250.0)),
+            settings = mapOf(com.example.data.local.SettingKeys.COMPANY_BALANCE_ADJUSTMENT to "600.0"),
+        )
+        val customState = BusinessCalculator.compute(customDueRaw, todayKey = "2026-12-26")
+        assertEquals(750.0, customState.clientSummaryById("c1")!!.dueAmount, 0.001)
+        assertEquals(true, customState.clientSummaryById("c1")!!.hasDue)
+        assertEquals(200.0, customState.companySummary.dueAmount, 0.001)
+        assertEquals(true, customState.companySummary.hasDue)
+    }
 }

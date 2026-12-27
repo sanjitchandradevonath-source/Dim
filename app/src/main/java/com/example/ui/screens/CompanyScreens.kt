@@ -27,10 +27,12 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -64,8 +66,11 @@ import com.example.ui.components.PaymentMethodChips
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.SectorBadge
 import com.example.ui.components.SectorSegmentedToggle
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import com.example.ui.theme.LocalLedgerColors
 import com.example.util.BanglaFormat
+import kotlin.math.abs
 
 @Composable
 fun CompanyPurchaseScreen(
@@ -89,6 +94,7 @@ fun CompanyPurchaseScreen(
         newLaborBill: Double,
         newPaidAmount: Double,
         newNote: String,
+        newCompanyName: String,
         onDone: () -> Unit,
     ) -> Unit,
     onCancelPurchase: (CompanyPurchaseEntity) -> Unit,
@@ -517,8 +523,12 @@ fun CompanyPurchaseScreen(
         EditPurchaseDialog(
             purchase = p,
             onDismiss = { purchaseToEdit = null },
-            onSave = { newDate, newQty, newPrice, newLabor, newPaid, newNote ->
-                onUpdatePurchase(p, newDate, newQty, newPrice, newLabor, newPaid, newNote) {
+            onDelete = {
+                purchaseToEdit = null
+                onCancelPurchase(it)
+            },
+            onSave = { newDate, newQty, newPrice, newLabor, newPaid, newNote, newCompanyName ->
+                onUpdatePurchase(p, newDate, newQty, newPrice, newLabor, newPaid, newNote, newCompanyName) {
                     purchaseToEdit = null
                 }
             },
@@ -541,27 +551,82 @@ fun CompanyPurchaseScreen(
 fun EditPurchaseDialog(
     purchase: CompanyPurchaseEntity,
     onDismiss: () -> Unit,
-    onSave: (newDateKey: String, newQty: Int, newUnitPrice: Double, newLaborBill: Double, newPaid: Double, newNote: String) -> Unit,
+    onDelete: ((CompanyPurchaseEntity) -> Unit)? = null,
+    onSave: (
+        newDateKey: String,
+        newQty: Int,
+        newUnitPrice: Double,
+        newLaborBill: Double,
+        newPaid: Double,
+        newNote: String,
+        newCompanyName: String,
+    ) -> Unit,
 ) {
+    val ledgerColors = LocalLedgerColors.current
+    val initialDue = (purchase.totalAmount - purchase.paidAmount).coerceAtLeast(0.0)
+    var companyNameText by remember { mutableStateOf(purchase.companyName) }
     var dateKey by remember { mutableStateOf(purchase.dateKey) }
     var qtyText by remember { mutableStateOf(purchase.quantity.toString()) }
     var unitPriceText by remember { mutableStateOf(BanglaFormat.formatDecimalPlain(purchase.unitBuyPrice)) }
     var laborText by remember { mutableStateOf(if (purchase.laborBill > 0.0) BanglaFormat.formatDecimalPlain(purchase.laborBill) else "") }
-    var paidText by remember { mutableStateOf(BanglaFormat.formatDecimalPlain(purchase.paidAmount)) }
+    var paidText by remember { mutableStateOf(if (purchase.paidAmount > 0.0) BanglaFormat.formatDecimalPlain(purchase.paidAmount) else "") }
+    var dueText by remember { mutableStateOf(if (initialDue > 0.0) BanglaFormat.formatDecimalPlain(initialDue) else "0") }
+    var lastEditedField by remember { mutableStateOf("PAID") }
     var noteText by remember { mutableStateOf(purchase.note) }
+    var confirmDelete by remember { mutableStateOf(false) }
 
     val qty = BanglaFormat.parseInt(qtyText)
     val unitPrice = BanglaFormat.parseNumber(unitPriceText)
     val labor = BanglaFormat.parseNumber(laborText).coerceAtLeast(0.0)
-    val paid = BanglaFormat.parseNumber(paidText).coerceAtLeast(0.0)
     val total = qty * unitPrice + labor
-    val due = (total - paid).coerceAtLeast(0.0)
+    val paid = if (lastEditedField == "DUE") {
+        (total - BanglaFormat.parseNumber(dueText).coerceAtLeast(0.0)).coerceAtLeast(0.0)
+    } else {
+        BanglaFormat.parseNumber(paidText).coerceAtLeast(0.0)
+    }
+    val billDiff = total - paid // > 0 বাকি, < 0 অগ্রিম
+    val displayPaid = if (lastEditedField == "DUE") {
+        if (paid > 0.0) BanglaFormat.formatDecimalPlain(paid) else ""
+    } else paidText
+    val displayDue = if (lastEditedField == "DUE") {
+        dueText
+    } else BanglaFormat.formatDecimalPlain(billDiff.coerceAtLeast(0.0))
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("${purchase.categoryNameSnapshot} ক্রয় সংশোধন", fontWeight = FontWeight.Bold) },
+        title = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("${purchase.categoryNameSnapshot} ক্রয় সংশোধন", fontWeight = FontWeight.Bold)
+                    Text(
+                        purchase.txCode,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (onDelete != null) {
+                    IconButton(onClick = { confirmDelete = true }) {
+                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "ক্রয় বাতিল করুন", tint = ledgerColors.due)
+                    }
+                }
+            }
+        },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                OutlinedTextField(
+                    value = companyNameText,
+                    onValueChange = { companyNameText = it },
+                    label = { Text("কোম্পানির নাম") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("edit_purchase_company_input"),
+                )
                 DateSelectorField("তারিখ", dateKey, onDateSelected = { dateKey = it })
                 OutlinedTextField(
                     value = qtyText,
@@ -591,14 +656,80 @@ fun EditPurchaseDialog(
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     modifier = Modifier.fillMaxWidth().testTag("edit_purchase_labor_input"),
                 )
-                OutlinedTextField(
-                    value = paidText,
-                    onValueChange = { paidText = it },
-                    label = { Text("তৎক্ষণাৎ পরিশোধ (৳)") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                Row(
                     modifier = Modifier.fillMaxWidth(),
-                )
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    TextButton(
+                        onClick = {
+                            lastEditedField = "PAID"
+                            paidText = BanglaFormat.formatDecimalPlain(total)
+                            dueText = "0"
+                        },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    ) {
+                        Text("সম্পূর্ণ পরিশোধ")
+                    }
+                    TextButton(
+                        onClick = {
+                            lastEditedField = "DUE"
+                            dueText = BanglaFormat.formatDecimalPlain(total)
+                            paidText = ""
+                        },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    ) {
+                        Text("সম্পূর্ণ বাকি")
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedTextField(
+                        value = displayPaid,
+                        onValueChange = { txt ->
+                            lastEditedField = "PAID"
+                            paidText = txt
+                            val p = BanglaFormat.parseNumber(txt).coerceAtLeast(0.0)
+                            dueText = BanglaFormat.formatDecimalPlain((total - p).coerceAtLeast(0.0))
+                        },
+                        label = { Text("পরিশোধ (৳)") },
+                        placeholder = { Text("০") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        modifier = Modifier.weight(1f).testTag("edit_purchase_paid_input"),
+                    )
+                    OutlinedTextField(
+                        value = displayDue,
+                        onValueChange = { txt ->
+                            lastEditedField = "DUE"
+                            dueText = txt
+                            val d = BanglaFormat.parseNumber(txt).coerceAtLeast(0.0)
+                            val p = (total - d).coerceAtLeast(0.0)
+                            paidText = if (p > 0.0) BanglaFormat.formatDecimalPlain(p) else ""
+                        },
+                        label = { Text("বাকি (৳)") },
+                        placeholder = { Text("০") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        modifier = Modifier.weight(1f).testTag("edit_purchase_due_input"),
+                    )
+                }
+                if (billDiff < -0.5) {
+                    TextButton(
+                        onClick = {
+                            lastEditedField = "PAID"
+                            paidText = BanglaFormat.formatDecimalPlain(total)
+                            dueText = "0"
+                        },
+                    ) {
+                        Text(
+                            "অগ্রিম কাটুন (পরিশোধ = ${BanglaFormat.formatTaka(total)})",
+                            color = ledgerColors.warning,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                }
                 OutlinedTextField(
                     value = noteText,
                     onValueChange = { noteText = it },
@@ -612,14 +743,28 @@ fun EditPurchaseDialog(
                 ) {
                     Column(modifier = Modifier.padding(10.dp)) {
                         LedgerSummaryRow("নতুন মোট ক্রয়", BanglaFormat.formatTaka(total), bold = true)
-                        LedgerSummaryRow("কোম্পানির বাকি", BanglaFormat.formatTaka(due))
+                        when {
+                            billDiff > 0.5 -> LedgerSummaryRow("কোম্পানির বাকি", BanglaFormat.formatTaka(billDiff), ledgerColors.due, bold = true)
+                            billDiff < -0.5 -> LedgerSummaryRow("কোম্পানিতে অগ্রিম", BanglaFormat.formatTaka(-billDiff), ledgerColors.warning, bold = true)
+                            else -> LedgerSummaryRow("অবস্থা", "সম্পূর্ণ পরিশোধিত (৳০)", ledgerColors.profit, bold = true)
+                        }
                     }
                 }
             }
         },
         confirmButton = {
             Button(
-                onClick = { onSave(dateKey, qty, unitPrice, labor, paid, noteText) },
+                onClick = {
+                    onSave(
+                        dateKey,
+                        qty,
+                        unitPrice,
+                        labor,
+                        paid,
+                        noteText,
+                        companyNameText.ifBlank { purchase.companyName },
+                    )
+                },
                 enabled = qty > 0 && unitPrice > 0.0,
                 modifier = Modifier.testTag("save_edit_purchase_btn"),
             ) { Text("আপডেট করুন") }
@@ -628,6 +773,17 @@ fun EditPurchaseDialog(
             TextButton(onClick = onDismiss) { Text("বাতিল") }
         },
     )
+
+    if (confirmDelete && onDelete != null) {
+        ConfirmActionDialog(
+            title = "কোম্পানি ক্রয় বাতিল করবেন?",
+            message = "${purchase.txCode} (${purchase.categoryNameSnapshot}) বাতিল করলে স্টক, পরিশোধ ও কোম্পানির পাওনা পুনঃগণনা হবে।",
+            confirmLabel = "হ্যাঁ, বাতিল করুন",
+            isDestructive = true,
+            onConfirm = { onDelete(purchase) },
+            onDismiss = { confirmDelete = false },
+        )
+    }
 }
 
 @Composable
@@ -638,6 +794,8 @@ fun CompanyPaymentScreen(
     onCancelPayment: (CompanyPaymentEntity) -> Unit,
     onEditPayment: (CompanyPaymentEntity) -> Unit,
     onOpenPaymentReceipt: (CompanyPaymentEntity) -> Unit,
+    onEditCompanyBalance: () -> Unit,
+    onClearCompanyBalance: () -> Unit,
     onToggleAutoForward: (Boolean) -> Unit,
     onError: (String) -> Unit,
     modifier: Modifier = Modifier,
@@ -649,6 +807,7 @@ fun CompanyPaymentScreen(
     var method by remember { mutableStateOf(PaymentMethod.CASH) }
     var note by remember { mutableStateOf("") }
     var payToCancel by remember { mutableStateOf<CompanyPaymentEntity?>(null) }
+    var confirmClearAdvance by remember { mutableStateOf(false) }
     val amountValue = BanglaFormat.parseNumber(amountText)
 
     LazyColumn(
@@ -699,12 +858,25 @@ fun CompanyPaymentScreen(
                         }
                         Surface(
                             modifier = Modifier.weight(1f),
-                            color = if (cs.totalDueAmount > 0.5) ledgerColors.dueContainer else ledgerColors.profitContainer,
+                            color = if (cs.hasDue) ledgerColors.dueContainer else ledgerColors.profitContainer,
                             shape = RoundedCornerShape(12.dp),
                         ) {
                             Column(modifier = Modifier.padding(10.dp)) {
-                                Text("এখনো বাকি", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Text(BanglaFormat.formatTaka(cs.totalDueAmount), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = if (cs.totalDueAmount > 0.5) ledgerColors.due else ledgerColors.profit)
+                                Text(
+                                    if (cs.hasAdvance) "অগ্রিম জমা" else "এখনো বাকি",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Text(
+                                    text = when {
+                                        cs.hasDue -> BanglaFormat.formatTaka(cs.dueAmount)
+                                        cs.hasAdvance -> BanglaFormat.formatTaka(cs.advanceAmount)
+                                        else -> "৳০"
+                                    },
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (cs.hasDue) ledgerColors.due else ledgerColors.profit,
+                                )
                             }
                         }
                     }
@@ -712,6 +884,36 @@ fun CompanyPaymentScreen(
                     LedgerSummaryRow("মোট ক্রয় বিল (${BanglaFormat.formatInteger(cs.activePurchaseCount)} চালান)", BanglaFormat.formatTaka(cs.totalPurchaseAmount))
                     LedgerSummaryRow("↳ ক্লায়েন্ট থেকে সরাসরি জমা", BanglaFormat.formatTaka(cs.paidFromClientsAmount), ledgerColors.hatchingSector)
                     LedgerSummaryRow("↳ নিজে পরিশোধ (ক্রয়কালীন + আলাদা)", BanglaFormat.formatTaka(cs.paidDirectAmount), ledgerColors.profit)
+                    if (abs(cs.balanceAdjustment) > 0.5) {
+                        LedgerSummaryRow(
+                            "হিসাব সমন্বয় (ম্যানুয়াল)",
+                            (if (cs.balanceAdjustment > 0) "+" else "−") + BanglaFormat.formatTaka(abs(cs.balanceAdjustment)),
+                            ledgerColors.warning,
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = onEditCompanyBalance,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                            modifier = Modifier.weight(1f).testTag("company_edit_balance_btn"),
+                        ) {
+                            Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("বাকি/অগ্রিম এডিট", maxLines = 1, style = MaterialTheme.typography.labelLarge)
+                        }
+                        if (cs.hasAdvance) {
+                            FilledTonalButton(
+                                onClick = { confirmClearAdvance = true },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                modifier = Modifier.weight(1f).testTag("company_clear_advance_btn"),
+                            ) {
+                                Text("অগ্রিম কাটুন (৳০)", maxLines = 1, style = MaterialTheme.typography.labelLarge, color = ledgerColors.due, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -868,19 +1070,15 @@ fun CompanyPaymentScreen(
                                 )
                             }
                             if (!pay.isCancelled) {
-                                val isDirectlyEditable = pay.linkedClientPaymentId.isNullOrBlank() &&
-                                    pay.linkedPurchaseId.isNullOrBlank()
-                                if (isDirectlyEditable) {
-                                    IconButton(
-                                        onClick = { onEditPayment(pay) },
-                                        modifier = Modifier.testTag("edit_company_pay_${pay.id}"),
-                                    ) {
-                                        Icon(
-                                            Icons.Rounded.Edit,
-                                            contentDescription = "পরিশোধ এডিট করুন",
-                                            tint = MaterialTheme.colorScheme.primary,
-                                        )
-                                    }
+                                IconButton(
+                                    onClick = { onEditPayment(pay) },
+                                    modifier = Modifier.testTag("edit_company_pay_${pay.id}"),
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Edit,
+                                        contentDescription = "পরিশোধ এডিট করুন",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                    )
                                 }
                                 IconButton(onClick = { payToCancel = pay }) {
                                     Icon(Icons.Rounded.DeleteOutline, contentDescription = "পেমেন্ট বাতিল", tint = ledgerColors.due)
@@ -898,11 +1096,22 @@ fun CompanyPaymentScreen(
     payToCancel?.let { p ->
         ConfirmActionDialog(
             title = "কোম্পানি পরিশোধ বাতিল করবেন?",
-            message = "${p.txCode} (${BanglaFormat.formatTaka(p.amount)}) বাতিল করলে কোম্পানির বকেয়া পুনরায় বেড়ে যাবে।",
+            message = "${p.txCode} (${BanglaFormat.formatTaka(p.amount)}) বাতিল করলে কোম্পানির বকেয়া ও যুক্ত এন্ট্রি পুনঃগণনা হবে।",
             confirmLabel = "হ্যাঁ, বাতিল করুন",
             isDestructive = true,
             onConfirm = { onCancelPayment(p) },
             onDismiss = { payToCancel = null },
+        )
+    }
+
+    if (confirmClearAdvance) {
+        ConfirmActionDialog(
+            title = "কোম্পানির অগ্রিম কাটবেন?",
+            message = "${cs.companyName}-এ থাকা অগ্রিম ${BanglaFormat.formatTaka(cs.advanceAmount)} কেটে হিসাব ৳০ (পরিশোধিত) করে দেবেন?",
+            confirmLabel = "হ্যাঁ, ৳০ করুন",
+            isDestructive = true,
+            onConfirm = onClearCompanyBalance,
+            onDismiss = { confirmClearAdvance = false },
         )
     }
 }

@@ -38,6 +38,7 @@ data class RawLedgerData(
     val autoForwardToCompany: Boolean get() = settings[SettingKeys.AUTO_FORWARD_TO_COMPANY] != "false"
     val driveAccountEmail: String get() = settings[SettingKeys.DRIVE_ACCOUNT_EMAIL].orEmpty()
     val driveAccountName: String get() = settings[SettingKeys.DRIVE_ACCOUNT_NAME].orEmpty()
+    val companyBalanceAdjustment: Double get() = settings[SettingKeys.COMPANY_BALANCE_ADJUSTMENT]?.toDoubleOrNull() ?: 0.0
 }
 
 data class SaleWithItems(
@@ -86,7 +87,9 @@ data class ClientSummary(
     val totalEggsBought: Int,
     val lastActivityDateKey: String?,
     val totalLaborBill: Double = 0.0,
+    val balanceAdjustment: Double = 0.0,
 ) {
+    val rawNetDue: Double get() = totalSales - totalPaid
     val dueAmount: Double get() = totalDue.coerceAtLeast(0.0)
     val advanceAmount: Double get() = (-totalDue).coerceAtLeast(0.0)
     val hasDue: Boolean get() = totalDue > 0.5
@@ -104,7 +107,14 @@ data class CompanySummary(
     val activePurchaseCount: Int,
     val activePaymentCount: Int,
     val totalLaborBill: Double = 0.0,
-)
+    val balanceAdjustment: Double = 0.0,
+) {
+    val rawNetDue: Double get() = totalPurchaseAmount - totalPaidAmount
+    val dueAmount: Double get() = totalDueAmount.coerceAtLeast(0.0)
+    val advanceAmount: Double get() = (-totalDueAmount).coerceAtLeast(0.0)
+    val hasDue: Boolean get() = totalDueAmount > 0.5
+    val hasAdvance: Boolean get() = totalDueAmount < -0.5
+}
 
 data class DashboardMetrics(
     val todaySales: Double,

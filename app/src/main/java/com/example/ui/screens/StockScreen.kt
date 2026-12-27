@@ -18,6 +18,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -59,11 +60,13 @@ import com.example.util.BanglaFormat
 fun StockScreen(
     state: ComputedLedgerState,
     onSaveAdjustment: (category: EggCategoryEntity, dateKey: String, deltaQty: Int, reason: String, onDone: () -> Unit) -> Unit,
+    onUpdateAdjustment: (existing: StockAdjustmentEntity, newDateKey: String, newDeltaQty: Int, newReason: String, onDone: () -> Unit) -> Unit,
     onCancelAdjustment: (StockAdjustmentEntity) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val ledgerColors = LocalLedgerColors.current
     var adjustingCategory by remember { mutableStateOf<EggCategoryEntity?>(null) }
+    var editingAdjustment by remember { mutableStateOf<StockAdjustmentEntity?>(null) }
     val totalUnsoldValue = state.categoryStates.sumOf { it.unsoldStockValue }
 
     LazyColumn(
@@ -150,6 +153,12 @@ fun StockScreen(
                                 color = if (adj.quantityChange < 0) ledgerColors.due else ledgerColors.profit,
                             )
                             if (!adj.isCancelled) {
+                                IconButton(
+                                    onClick = { editingAdjustment = adj },
+                                    modifier = Modifier.testTag("edit_stock_adj_${adj.id}"),
+                                ) {
+                                    Icon(Icons.Rounded.Edit, contentDescription = "সমন্বয় এডিট করুন", tint = MaterialTheme.colorScheme.primary)
+                                }
                                 IconButton(onClick = { onCancelAdjustment(adj) }) {
                                     Icon(Icons.Rounded.DeleteOutline, contentDescription = "সমন্বয় বাতিল", tint = ledgerColors.due)
                                 }
@@ -169,6 +178,16 @@ fun StockScreen(
             onDismiss = { adjustingCategory = null },
             onSave = { dateKey, delta, reason ->
                 onSaveAdjustment(cat, dateKey, delta, reason) { adjustingCategory = null }
+            },
+        )
+    }
+
+    editingAdjustment?.let { adj ->
+        EditStockAdjustmentDialog(
+            adjustment = adj,
+            onDismiss = { editingAdjustment = null },
+            onSave = { dateKey, delta, reason ->
+                onUpdateAdjustment(adj, dateKey, delta, reason) { editingAdjustment = null }
             },
         )
     }
@@ -292,6 +311,68 @@ private fun StockAdjustmentDialog(
                 },
                 enabled = qty > 0 && reason.isNotBlank(),
             ) { Text("সংরক্ষণ") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("বাতিল") }
+        },
+    )
+}
+
+@Composable
+private fun EditStockAdjustmentDialog(
+    adjustment: StockAdjustmentEntity,
+    onDismiss: () -> Unit,
+    onSave: (dateKey: String, deltaQty: Int, reason: String) -> Unit,
+) {
+    var dateKey by remember { mutableStateOf(adjustment.dateKey) }
+    var isReduce by remember { mutableStateOf(adjustment.quantityChange < 0) }
+    var qtyText by remember { mutableStateOf(kotlin.math.abs(adjustment.quantityChange).toString()) }
+    var reason by remember { mutableStateOf(adjustment.reason) }
+    val qty = BanglaFormat.parseInt(qtyText)
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("${adjustment.categoryNameSnapshot} — সমন্বয় এডিট", fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                DateSelectorField("তারিখ", dateKey, onDateSelected = { dateKey = it })
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = isReduce,
+                        onClick = { isReduce = true },
+                        label = { Text("স্টক কমান (−)") },
+                    )
+                    FilterChip(
+                        selected = !isReduce,
+                        onClick = { isReduce = false },
+                        label = { Text("স্টক বাড়ান (+)") },
+                    )
+                }
+                OutlinedTextField(
+                    value = qtyText,
+                    onValueChange = { qtyText = it.filter { ch -> ch.isDigit() || ch in '০'..'৯' } },
+                    label = { Text("ডিমের পরিমাণ (পিস)") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.fillMaxWidth().testTag("edit_stock_adj_qty_input"),
+                )
+                OutlinedTextField(
+                    value = reason,
+                    onValueChange = { reason = it },
+                    label = { Text("কারণ (আবশ্যক)") },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val delta = if (isReduce) -qty else qty
+                    onSave(dateKey, delta, reason)
+                },
+                enabled = qty > 0 && reason.isNotBlank(),
+                modifier = Modifier.testTag("save_edit_stock_adj_btn"),
+            ) { Text("আপডেট করুন") }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("বাতিল") }

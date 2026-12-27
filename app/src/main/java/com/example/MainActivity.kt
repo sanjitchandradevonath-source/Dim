@@ -65,6 +65,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.ui.AppScreen
 import com.example.ui.EditSlipTarget
 import com.example.ui.LedgerViewModel
+import com.example.ui.components.EditBalanceDialog
 import com.example.ui.components.EditClientPaymentDialog
 import com.example.ui.components.EditCompanyPaymentDialog
 import com.example.ui.components.EditSaleDialog
@@ -365,7 +366,11 @@ fun DimHisabApp(
                             onOpenSaleReceipt = viewModel::openSaleReceipt,
                             onOpenPaymentReceipt = viewModel::openClientPaymentReceipt,
                             onEditSale = viewModel::startEditSale,
+                            onCancelSale = viewModel::cancelSale,
                             onEditPayment = viewModel::startEditClientPayment,
+                            onCancelPayment = viewModel::cancelClientPayment,
+                            onEditClientBalance = viewModel::startEditClientBalance,
+                            onClearClientBalance = { summary -> viewModel.saveClientBalance(summary, 0.0) },
                             onUploadStatementToDrive = viewModel::uploadClientStatementToDrive,
                             onOpenBackupScreen = { viewModel.navigateTo(AppScreen.BACKUP) },
                             onMessage = viewModel::postMessage,
@@ -387,7 +392,19 @@ fun DimHisabApp(
                             state = state,
                             isSaving = isSaving,
                             onSaveBulkPurchases = viewModel::saveBulkCompanyPurchases,
-                            onUpdatePurchase = viewModel::updateCompanyPurchase,
+                            onUpdatePurchase = { purchase, newDate, newQty, newPrice, newLabor, newPaid, newNote, newCompanyName, onDone ->
+                                viewModel.updateCompanyPurchase(
+                                    purchase = purchase,
+                                    newDateKey = newDate,
+                                    newQuantity = newQty,
+                                    newUnitBuyPrice = newPrice,
+                                    newLaborBill = newLabor,
+                                    newPaidAmount = newPaid,
+                                    newNote = newNote,
+                                    newCompanyName = newCompanyName,
+                                    onDone = onDone,
+                                )
+                            },
                             onCancelPurchase = viewModel::cancelCompanyPurchase,
                             onOpenPurchaseReceipt = viewModel::openCompanyPurchaseReceipt,
                             onError = viewModel::postMessage,
@@ -400,6 +417,8 @@ fun DimHisabApp(
                             onCancelPayment = viewModel::cancelCompanyPayment,
                             onEditPayment = viewModel::startEditCompanyPayment,
                             onOpenPaymentReceipt = viewModel::openCompanyPaymentReceipt,
+                            onEditCompanyBalance = viewModel::startEditCompanyBalance,
+                            onClearCompanyBalance = { viewModel.saveCompanyBalance(0.0) },
                             onToggleAutoForward = viewModel::setAutoForwardToCompany,
                             onError = viewModel::postMessage,
                             modifier = contentModifier,
@@ -407,6 +426,7 @@ fun DimHisabApp(
                         AppScreen.STOCK -> StockScreen(
                             state = state,
                             onSaveAdjustment = viewModel::saveStockAdjustment,
+                            onUpdateAdjustment = viewModel::updateStockAdjustment,
                             onCancelAdjustment = viewModel::cancelStockAdjustment,
                             modifier = contentModifier,
                         )
@@ -427,6 +447,7 @@ fun DimHisabApp(
                             state = state,
                             isSaving = isSaving,
                             onAddExpense = viewModel::saveExpense,
+                            onUpdateExpense = viewModel::updateExpense,
                             onCancelExpense = viewModel::cancelExpense,
                             onError = viewModel::postMessage,
                             modifier = contentModifier,
@@ -485,6 +506,7 @@ fun DimHisabApp(
             saleWithItems = target.saleWithItems,
             isSaving = isSaving,
             onDismiss = viewModel::dismissEditTarget,
+            onDelete = viewModel::cancelSale,
             onSave = { sale, clientId, dateKey, sector, lines, labor, paidNow, method, forward, note ->
                 viewModel.updateSale(
                     existingSale = sale,
@@ -500,26 +522,32 @@ fun DimHisabApp(
                 )
             },
         )
-        is EditSlipTarget.ClientPayment -> EditClientPaymentDialog(
-            payment = target.payment,
-            clientName = state.raw.clients.find { it.id == target.payment.clientId }?.name ?: "অজানা ক্লায়েন্ট",
-            isSaving = isSaving,
-            onDismiss = viewModel::dismissEditTarget,
-            onSave = { payment, dateKey, amount, method, forward, note ->
-                viewModel.updateClientPayment(
-                    existing = payment,
-                    newDateKey = dateKey,
-                    newAmount = amount,
-                    newMethod = method,
-                    newForwardToCompany = forward,
-                    newNote = note,
-                )
-            },
-        )
+        is EditSlipTarget.ClientPayment -> {
+            val clientSummary = state.clientSummaryById(target.payment.clientId)
+            EditClientPaymentDialog(
+                payment = target.payment,
+                clientName = clientSummary?.client?.name ?: "অজানা ক্লায়েন্ট",
+                currentClientDue = clientSummary?.totalDue ?: 0.0,
+                isSaving = isSaving,
+                onDismiss = viewModel::dismissEditTarget,
+                onDelete = viewModel::cancelClientPayment,
+                onSave = { payment, dateKey, amount, method, forward, note ->
+                    viewModel.updateClientPayment(
+                        existing = payment,
+                        newDateKey = dateKey,
+                        newAmount = amount,
+                        newMethod = method,
+                        newForwardToCompany = forward,
+                        newNote = note,
+                    )
+                },
+            )
+        }
         is EditSlipTarget.CompanyPurchase -> EditPurchaseDialog(
             purchase = target.purchase,
             onDismiss = viewModel::dismissEditTarget,
-            onSave = { newDate, newQty, newPrice, newLabor, newPaid, newNote ->
+            onDelete = viewModel::cancelCompanyPurchase,
+            onSave = { newDate, newQty, newPrice, newLabor, newPaid, newNote, newCompanyName ->
                 viewModel.updateCompanyPurchase(
                     purchase = target.purchase,
                     newDateKey = newDate,
@@ -528,13 +556,16 @@ fun DimHisabApp(
                     newLaborBill = newLabor,
                     newPaidAmount = newPaid,
                     newNote = newNote,
+                    newCompanyName = newCompanyName,
                 )
             },
         )
         is EditSlipTarget.CompanyPayment -> EditCompanyPaymentDialog(
             payment = target.payment,
+            currentCompanyDue = state.companySummary.totalDueAmount,
             isSaving = isSaving,
             onDismiss = viewModel::dismissEditTarget,
+            onDelete = viewModel::cancelCompanyPayment,
             onSave = { payment, dateKey, amount, method, note ->
                 viewModel.updateCompanyPayment(
                     existing = payment,
@@ -545,6 +576,36 @@ fun DimHisabApp(
                 )
             },
         )
+        is EditSlipTarget.ClientBalance -> {
+            val freshSummary = state.clientSummaryById(target.summary.client.id) ?: target.summary
+            EditBalanceDialog(
+                title = "${freshSummary.client.name} — বকেয়া / অগ্রিম এডিট",
+                subtitle = "যেকোনো আটকে থাকা অগ্রিম কাটুন বা সরাসরি বাকি সেট করুন",
+                currentTotalDue = freshSummary.totalDue,
+                currentAdjustment = freshSummary.balanceAdjustment,
+                dueLabel = "বকেয়া",
+                advanceLabel = "অগ্রিম জমা",
+                isSaving = isSaving,
+                onDismiss = viewModel::dismissEditTarget,
+                onResetAdjustment = { viewModel.resetClientBalanceAdjustment(freshSummary) },
+                onSaveTargetDue = { targetDue -> viewModel.saveClientBalance(freshSummary, targetDue) },
+            )
+        }
+        is EditSlipTarget.CompanyBalance -> {
+            val cs = state.companySummary
+            EditBalanceDialog(
+                title = "${cs.companyName} — বাকি / অগ্রিম এডিট",
+                subtitle = "কোম্পানির পাওনা বা অগ্রিম সরাসরি পরিবর্তন অথবা ৳০ করুন",
+                currentTotalDue = cs.totalDueAmount,
+                currentAdjustment = cs.balanceAdjustment,
+                dueLabel = "কোম্পানির পাওনা",
+                advanceLabel = "কোম্পানিতে অগ্রিম",
+                isSaving = isSaving,
+                onDismiss = viewModel::dismissEditTarget,
+                onResetAdjustment = viewModel::resetCompanyBalanceAdjustment,
+                onSaveTargetDue = { targetDue -> viewModel.saveCompanyBalance(targetDue) },
+            )
+        }
         null -> Unit
     }
 }

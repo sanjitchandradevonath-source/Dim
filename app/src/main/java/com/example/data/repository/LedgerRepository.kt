@@ -194,6 +194,28 @@ class LedgerRepository(
         }
     }
 
+    suspend fun updateClientBalanceAdjustment(
+        client: ClientEntity,
+        newAdjustment: Double,
+        summaryLabelBn: String,
+    ) {
+        val cleanAdj = if (kotlin.math.abs(newAdjustment) < 0.01) 0.0 else newAdjustment
+        db.withTransaction {
+            dao.upsertClient(
+                client.copy(
+                    balanceAdjustment = cleanAdj,
+                    updatedAt = System.currentTimeMillis(),
+                )
+            )
+            logAudit(
+                "CLIENT_BALANCE_EDIT",
+                "CLIENT",
+                client.id,
+                "${client.name}-এর বকেয়া/অগ্রিম সমন্বয়: $summaryLabelBn",
+            )
+        }
+    }
+
     // --- Sales (Historical unit price snapshot is immutable!) ---
     suspend fun addSale(
         clientId: String,
@@ -835,6 +857,7 @@ class LedgerRepository(
         newLaborBill: Double = purchase.laborBill,
         newPaidAmount: Double,
         newNote: String,
+        newCompanyName: String = purchase.companyName,
     ) {
         require(newQuantity > 0) { "ডিমের পরিমাণ শূন্যের বেশি হতে হবে।" }
         require(newUnitBuyPrice > 0.0) { "ক্রয়মূল্য শূন্যের বেশি হতে হবে।" }
@@ -843,9 +866,11 @@ class LedgerRepository(
         require(newPaidAmount >= 0.0) { "পরিশোধের পরিমাণ ঋণাত্মক হতে পারবে না।" }
         val safePaid = newPaidAmount.coerceAtMost(newTotal)
         val dateMillis = BanglaFormat.millisFromDateKey(newDateKey)
+        val cleanCompany = newCompanyName.trim().ifBlank { purchase.companyName }
 
         db.withTransaction {
             val updated = purchase.copy(
+                companyName = cleanCompany,
                 dateKey = newDateKey,
                 dateMillis = dateMillis,
                 quantity = newQuantity,
@@ -867,21 +892,27 @@ class LedgerRepository(
                     dao.updateCompanyPayment(linked.copy(isCancelled = true))
                 }
             } else if (safePaid > 0.0) {
-                dao.insertCompanyPayment(
-                    CompanyPaymentEntity(
-                        id = "KP-${UUID.randomUUID()}",
-                        txCode = BanglaFormat.generateTxCode("KP", newDateKey),
-                        linkedPurchaseId = purchase.id,
-                        linkedClientPaymentId = null,
-                        dateMillis = dateMillis,
-                        dateKey = newDateKey,
-                        amount = safePaid,
-                        method = "CASH",
-                        note = "${purchase.categoryNameSnapshot} ক্রয়ের পরিশোধ (${purchase.txCode})",
-                        isCancelled = false,
-                        createdAt = System.currentTimeMillis(),
+                if (linked != null) {
+                    dao.updateCompanyPayment(
+                        linked.copy(dateKey = newDateKey, dateMillis = dateMillis, amount = safePaid, isCancelled = false)
                     )
-                )
+                } else {
+                    dao.insertCompanyPayment(
+                        CompanyPaymentEntity(
+                            id = "KP-${UUID.randomUUID()}",
+                            txCode = BanglaFormat.generateTxCode("KP", newDateKey),
+                            linkedPurchaseId = purchase.id,
+                            linkedClientPaymentId = null,
+                            dateMillis = dateMillis,
+                            dateKey = newDateKey,
+                            amount = safePaid,
+                            method = "CASH",
+                            note = "${purchase.categoryNameSnapshot} ক্রয়ের পরিশোধ (${purchase.txCode})",
+                            isCancelled = false,
+                            createdAt = System.currentTimeMillis(),
+                        )
+                    )
+                }
             }
 
             logAudit(
@@ -952,8 +983,9 @@ class LedgerRepository(
     ): CompanyPaymentEntity {
         require(!existing.isCancelled) { "বাতিল করা পেমেন্ট এডিট করা যাবে না।" }
         require(newAmount > 0.0) { "টাকার পরিমাণ শূন্যের বেশি হতে হবে।" }
+        val dateMillis = BanglaFormat.millisFromDateKey(newDateKey)
         val updated = existing.copy(
-            dateMillis = BanglaFormat.millisFromDateKey(newDateKey),
+            dateMillis = dateMillis,
             dateKey = newDateKey,
             amount = newAmount,
             method = newMethod,
@@ -961,6 +993,30 @@ class LedgerRepository(
         )
         db.withTransaction {
             dao.updateCompanyPayment(updated)
+            // Keep linked client payment or company purchase synchronized if applicable
+            if (!existing.linkedClientPaymentId.isNullOrBlank()) {
+                dao.getClientPaymentById(existing.linkedClientPaymentId)?.let { cp ->
+                    if (!cp.isCancelled) {
+                        dao.updateClientPayment(
+                            cp.copy(
+                                dateMillis = dateMillis,
+                                dateKey = newDateKey,
+                                amount = newAmount,
+                                method = newMethod,
+                            )
+                        )
+                    }
+                }
+            }
+            if (!existing.linkedPurchaseId.isNullOrBlank()) {
+                dao.getCompanyPurchaseById(existing.linkedPurchaseId)?.let { pur ->
+                    if (!pur.isCancelled) {
+                        dao.updateCompanyPurchase(
+                            pur.copy(paidAmount = newAmount.coerceAtLeast(0.0))
+                        )
+                    }
+                }
+            }
             logAudit(
                 "COMPANY_PAYMENT_EDIT",
                 "COMPANY_PAYMENT",
@@ -975,11 +1031,43 @@ class LedgerRepository(
         if (payment.isCancelled) return
         db.withTransaction {
             dao.updateCompanyPayment(payment.copy(isCancelled = true))
+            if (!payment.linkedClientPaymentId.isNullOrBlank()) {
+                dao.getClientPaymentById(payment.linkedClientPaymentId)?.let { cp ->
+                    if (!cp.isCancelled) {
+                        dao.updateClientPayment(cp.copy(autoForwardedToCompany = false))
+                    }
+                }
+            }
+            if (!payment.linkedPurchaseId.isNullOrBlank()) {
+                dao.getCompanyPurchaseById(payment.linkedPurchaseId)?.let { pur ->
+                    if (!pur.isCancelled) {
+                        dao.updateCompanyPurchase(pur.copy(paidAmount = 0.0))
+                    }
+                }
+            }
             logAudit(
                 "COMPANY_PAYMENT_CANCEL",
                 "COMPANY_PAYMENT",
                 payment.id,
                 "কোম্পানি পেমেন্ট বাতিল (${payment.txCode}): ${BanglaFormat.formatTaka(payment.amount)}",
+            )
+        }
+    }
+
+    suspend fun updateCompanyBalanceAdjustment(
+        newAdjustment: Double,
+        summaryLabelBn: String,
+    ) {
+        val cleanAdj = if (kotlin.math.abs(newAdjustment) < 0.01) 0.0 else newAdjustment
+        db.withTransaction {
+            dao.upsertSetting(
+                AppSettingEntity(SettingKeys.COMPANY_BALANCE_ADJUSTMENT, cleanAdj.toString())
+            )
+            logAudit(
+                "COMPANY_BALANCE_EDIT",
+                "COMPANY",
+                "company",
+                "কোম্পানির বাকি/অগ্রিম সমন্বয়: $summaryLabelBn",
             )
         }
     }
@@ -1023,6 +1111,38 @@ class LedgerRepository(
         }
     }
 
+    suspend fun updateStockAdjustment(
+        existing: StockAdjustmentEntity,
+        newDateKey: String,
+        newQuantityChange: Int,
+        newReason: String,
+    ) {
+        require(!existing.isCancelled) { "বাতিল করা সমন্বয় এডিট করা যাবে না।" }
+        require(newQuantityChange != 0) { "সমন্বয়ের পরিমাণ শূন্য হতে পারবে না।" }
+        val cleanReason = newReason.trim()
+        require(cleanReason.isNotEmpty()) { "স্টক সমন্বয়ের কারণ লিখুন।" }
+        val raw = getRawSnapshotOnce()
+        val avgBuy = BusinessCalculator.computeCurrentAvgCostForCategory(raw, existing.categoryId)
+        val estLoss = if (newQuantityChange < 0) (-newQuantityChange) * avgBuy else 0.0
+        val updated = existing.copy(
+            dateMillis = BanglaFormat.millisFromDateKey(newDateKey),
+            dateKey = newDateKey,
+            quantityChange = newQuantityChange,
+            reason = cleanReason,
+            estimatedLossValue = estLoss,
+        )
+        db.withTransaction {
+            dao.updateStockAdjustment(updated)
+            val sign = if (newQuantityChange > 0) "+" else ""
+            logAudit(
+                "STOCK_ADJUST_EDIT",
+                "STOCK_ADJUSTMENT",
+                existing.id,
+                "স্টক সমন্বয় সংশোধন (${existing.txCode}): ${existing.categoryNameSnapshot} $sign${BanglaFormat.formatInteger(newQuantityChange)} পিস",
+            )
+        }
+    }
+
     suspend fun cancelStockAdjustment(adj: StockAdjustmentEntity) {
         if (adj.isCancelled) return
         db.withTransaction {
@@ -1058,6 +1178,37 @@ class LedgerRepository(
         db.withTransaction {
             dao.insertExpense(exp)
             logAudit("EXPENSE_ADD", "EXPENSE", exp.id, "খরচ যোগ (${exp.txCode}): $cleanTitle, ${BanglaFormat.formatTaka(amount)}")
+        }
+    }
+
+    suspend fun updateExpense(
+        existing: ExpenseEntity,
+        newDateKey: String,
+        newCategory: String,
+        newTitle: String,
+        newAmount: Double,
+        newNote: String,
+    ) {
+        require(!existing.isCancelled) { "বাতিল করা খরচ এডিট করা যাবে না।" }
+        val cleanTitle = newTitle.trim()
+        require(cleanTitle.isNotEmpty()) { "খরচের বিবরণ লিখুন।" }
+        require(newAmount > 0.0) { "খরচের পরিমাণ শূন্যের বেশি হতে হবে।" }
+        val updated = existing.copy(
+            dateMillis = BanglaFormat.millisFromDateKey(newDateKey),
+            dateKey = newDateKey,
+            category = newCategory,
+            title = cleanTitle,
+            amount = newAmount,
+            note = newNote.trim(),
+        )
+        db.withTransaction {
+            dao.updateExpense(updated)
+            logAudit(
+                "EXPENSE_EDIT",
+                "EXPENSE",
+                existing.id,
+                "খরচ সংশোধন (${existing.txCode}): $cleanTitle, ${BanglaFormat.formatTaka(newAmount)}",
+            )
         }
     }
 

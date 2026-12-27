@@ -27,6 +27,7 @@ import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudUpload
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Groups
@@ -68,12 +69,14 @@ import androidx.compose.ui.unit.dp
 import com.example.data.local.ClientEntity
 import com.example.data.local.ClientPaymentEntity
 import com.example.data.local.PaymentMethod
+import com.example.data.local.SaleEntity
 import com.example.data.model.ClientSummary
 import com.example.data.model.ComputedLedgerState
 import com.example.data.model.SaleWithItems
 import com.example.export.ReportExporter
 import com.example.ui.DriveUiState
 import com.example.ui.components.CancelledBadge
+import com.example.ui.components.ConfirmActionDialog
 import com.example.ui.components.DateSelectorField
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.LedgerSummaryRow
@@ -82,6 +85,7 @@ import com.example.ui.components.SectorBadge
 import com.example.ui.theme.LocalLedgerColors
 import com.example.util.BanglaFormat
 import java.io.File
+import kotlin.math.abs
 
 @Composable
 fun ClientsScreen(
@@ -98,7 +102,11 @@ fun ClientsScreen(
     onOpenSaleReceipt: (SaleWithItems) -> Unit,
     onOpenPaymentReceipt: (ClientPaymentEntity) -> Unit,
     onEditSale: (SaleWithItems) -> Unit,
+    onCancelSale: (SaleEntity) -> Unit,
     onEditPayment: (ClientPaymentEntity) -> Unit,
+    onCancelPayment: (ClientPaymentEntity) -> Unit,
+    onEditClientBalance: (ClientSummary) -> Unit,
+    onClearClientBalance: (ClientSummary) -> Unit,
     onUploadStatementToDrive: (Activity, ClientSummary, File, String) -> Unit,
     onOpenBackupScreen: () -> Unit,
     onMessage: (String) -> Unit,
@@ -120,7 +128,11 @@ fun ClientsScreen(
                 onOpenSaleReceipt = onOpenSaleReceipt,
                 onOpenPaymentReceipt = onOpenPaymentReceipt,
                 onEditSale = onEditSale,
+                onCancelSale = onCancelSale,
                 onEditPayment = onEditPayment,
+                onCancelPayment = onCancelPayment,
+                onEditClientBalance = onEditClientBalance,
+                onClearClientBalance = onClearClientBalance,
                 onUploadStatementToDrive = onUploadStatementToDrive,
                 onOpenBackupScreen = onOpenBackupScreen,
                 onMessage = onMessage,
@@ -261,17 +273,33 @@ fun ClientsScreen(
                                     "পরিশোধিত",
                                 )
                             }
-                            Surface(
-                                color = badgeBg,
-                                shape = RoundedCornerShape(10.dp),
-                            ) {
-                                Text(
-                                    text = badgeText,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = badgeFg,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Surface(
+                                    color = badgeBg,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .clickable { onEditClientBalance(summary) }
+                                        .testTag("client_balance_badge_${c.id}"),
+                                ) {
+                                    Text(
+                                        text = badgeText,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = badgeFg,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { onEditClientBalance(summary) },
+                                    modifier = Modifier.testTag("client_edit_balance_${c.id}"),
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Edit,
+                                        contentDescription = "বকেয়া বা অগ্রিম এডিট করুন",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
                             }
                         }
 
@@ -325,7 +353,11 @@ private fun ClientDetailScreen(
     onOpenSaleReceipt: (SaleWithItems) -> Unit,
     onOpenPaymentReceipt: (ClientPaymentEntity) -> Unit,
     onEditSale: (SaleWithItems) -> Unit,
+    onCancelSale: (SaleEntity) -> Unit,
     onEditPayment: (ClientPaymentEntity) -> Unit,
+    onCancelPayment: (ClientPaymentEntity) -> Unit,
+    onEditClientBalance: (ClientSummary) -> Unit,
+    onClearClientBalance: (ClientSummary) -> Unit,
     onUploadStatementToDrive: (Activity, ClientSummary, File, String) -> Unit,
     onOpenBackupScreen: () -> Unit,
     onMessage: (String) -> Unit,
@@ -340,6 +372,9 @@ private fun ClientDetailScreen(
     var filterByDate by remember { mutableStateOf(false) }
     var filterDateKey by remember { mutableStateOf(BanglaFormat.todayKey()) }
     var pendingSaveFile by remember { mutableStateOf<File?>(null) }
+    var saleToCancel by remember { mutableStateOf<SaleEntity?>(null) }
+    var paymentToCancel by remember { mutableStateOf<ClientPaymentEntity?>(null) }
+    var confirmClearAdvance by remember { mutableStateOf(false) }
 
     val savePdfLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/pdf")
@@ -451,6 +486,13 @@ private fun ClientDetailScreen(
                     }
                     LedgerSummaryRow("মোট বিক্রি", BanglaFormat.formatTaka(summary.totalSales), bold = true)
                     LedgerSummaryRow("মোট টাকা জমা", BanglaFormat.formatTaka(summary.totalPaid), ledgerColors.profit)
+                    if (abs(summary.balanceAdjustment) > 0.5) {
+                        LedgerSummaryRow(
+                            "হিসাব সমন্বয় (ম্যানুয়াল)",
+                            (if (summary.balanceAdjustment > 0) "+" else "−") + BanglaFormat.formatTaka(abs(summary.balanceAdjustment)),
+                            valueColor = ledgerColors.warning,
+                        )
+                    }
                     HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp), color = MaterialTheme.colorScheme.outlineVariant)
                     when {
                         summary.hasDue -> LedgerSummaryRow(
@@ -471,6 +513,29 @@ private fun ClientDetailScreen(
                             valueColor = ledgerColors.profit,
                             bold = true,
                         )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = { onEditClientBalance(summary) },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                            modifier = Modifier.weight(1f).testTag("detail_edit_balance_btn"),
+                        ) {
+                            Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("বকেয়া/অগ্রিম এডিট", maxLines = 1, style = MaterialTheme.typography.labelLarge)
+                        }
+                        if (summary.hasAdvance) {
+                            FilledTonalButton(
+                                onClick = { confirmClearAdvance = true },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                modifier = Modifier.weight(1f).testTag("detail_clear_advance_btn"),
+                            ) {
+                                Text("অগ্রিম কাটুন (৳০)", maxLines = 1, style = MaterialTheme.typography.labelLarge, color = ledgerColors.due, fontWeight = FontWeight.Bold)
+                            }
+                        }
                     }
                 }
             }
@@ -714,6 +779,16 @@ private fun ClientDetailScreen(
                                         tint = MaterialTheme.colorScheme.primary,
                                     )
                                 }
+                                IconButton(
+                                    onClick = { saleToCancel = sItem.sale },
+                                    modifier = Modifier.testTag("client_delete_sale_${sItem.sale.id}"),
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.DeleteOutline,
+                                        contentDescription = "স্লিপ বাতিল করুন",
+                                        tint = ledgerColors.due,
+                                    )
+                                }
                             }
                         }
                     }
@@ -802,6 +877,16 @@ private fun ClientDetailScreen(
                                     tint = MaterialTheme.colorScheme.primary,
                                 )
                             }
+                            IconButton(
+                                onClick = { paymentToCancel = pay },
+                                modifier = Modifier.testTag("client_delete_pay_${pay.id}"),
+                            ) {
+                                Icon(
+                                    Icons.Rounded.DeleteOutline,
+                                    contentDescription = "পেমেন্ট বাতিল করুন",
+                                    tint = ledgerColors.due,
+                                )
+                            }
                         }
                     }
                 }
@@ -821,6 +906,39 @@ private fun ClientDetailScreen(
             onSave = { name, phone, address ->
                 onUpdateClient(client, name, phone, address) { showEditDialog = false }
             },
+        )
+    }
+
+    if (confirmClearAdvance) {
+        ConfirmActionDialog(
+            title = "অগ্রিম কাটবেন?",
+            message = "${client.name}-এর অগ্রিম ${BanglaFormat.formatTaka(summary.advanceAmount)} কেটে হিসাব ৳০ (পরিশোধিত) করে দেবেন?",
+            confirmLabel = "হ্যাঁ, ৳০ করুন",
+            isDestructive = true,
+            onConfirm = { onClearClientBalance(summary) },
+            onDismiss = { confirmClearAdvance = false },
+        )
+    }
+
+    saleToCancel?.let { sale ->
+        ConfirmActionDialog(
+            title = "বিক্রি স্লিপ বাতিল করবেন?",
+            message = "${sale.txCode} (${BanglaFormat.formatTaka(sale.totalAmount)}) বাতিল করলে স্টক, জমা, বাকি ও কোম্পানির যুক্ত পরিশোধ পুনঃগণনা হবে।",
+            confirmLabel = "হ্যাঁ, বাতিল করুন",
+            isDestructive = true,
+            onConfirm = { onCancelSale(sale) },
+            onDismiss = { saleToCancel = null },
+        )
+    }
+
+    paymentToCancel?.let { pay ->
+        ConfirmActionDialog(
+            title = "পেমেন্ট বাতিল করবেন?",
+            message = "${pay.txCode} (${BanglaFormat.formatTaka(pay.amount)}) বাতিল করলে ক্লায়েন্টের বকেয়া/অগ্রিম সাথে সাথে পুনঃগণনা হবে।",
+            confirmLabel = "হ্যাঁ, বাতিল করুন",
+            isDestructive = true,
+            onConfirm = { onCancelPayment(pay) },
+            onDismiss = { paymentToCancel = null },
         )
     }
 }

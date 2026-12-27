@@ -61,6 +61,7 @@ object SettingKeys {
     const val AUTO_FORWARD_TO_COMPANY = "auto_forward_client_pay_to_company"
     const val DRIVE_ACCOUNT_EMAIL = "drive_account_email"
     const val DRIVE_ACCOUNT_NAME = "drive_account_name"
+    const val COMPANY_BALANCE_ADJUSTMENT = "company_balance_adjustment"
 }
 
 @Entity(tableName = "egg_categories")
@@ -81,6 +82,7 @@ data class ClientEntity(
     val phone: String = "",
     val address: String = "",
     val isArchived: Boolean = false,
+    val balanceAdjustment: Double = 0.0,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
 )
